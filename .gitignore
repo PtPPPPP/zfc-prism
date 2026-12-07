@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.local/
+build/
+outputs/
+*.egg-info/
+inputs/*.bin
+inputs/*.BIN
+inputs/*.bi
+inputs/*.json
+!inputs/.gitkeep
+zfc-patchkit-audit*.md
