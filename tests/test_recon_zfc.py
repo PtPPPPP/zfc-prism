@@ -26,4 +26,5 @@ def test_optional_official_zfc_recon() -> None:
     assert report["dram_mirror"]["matches_expeed6_7mb_mirror"] is True
     assert report["anchors"]["slowmo_limit_ms"] == 180_000
     assert report["imu_probe"]["imu_hook_site"]["matches_expected"] is True
+    assert report["wlcp_symbols"]["all_verified"] is True
     assert report["ptp_service_table"]["matches_94fd_94fe_94ff"] is True

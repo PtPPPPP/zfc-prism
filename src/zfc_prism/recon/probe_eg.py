@@ -10,6 +10,7 @@ from __future__ import annotations
 import struct
 
 from ..assembly import disassemble
+from ..loader.card_loader import FirmwareBannerConfig, ZfcLoaderConfig
 from ..platform.zfc_181 import BASE, FIRMWARE, MODEL, StockImage, sha256
 
 KNOWN_ANCHORS = {
@@ -144,6 +145,81 @@ def _probe_mode_table(img: StockImage) -> list[dict]:
     return rows
 
 
+def _probe_wlcp_symbols(img: StockImage) -> dict:
+    """Verify all statically located Z fc C 1.81 WLCP v2 & firmware-banner symbols."""
+    cfg = ZfcLoaderConfig()
+    fb = FirmwareBannerConfig()
+
+    checks = {
+        "fs_set_path": img.read(cfg.fs_set_path, 4) == bytes.fromhex("01607047"),  # type: ignore[arg-type]
+        "fs_open_loads_success": img.words(0x1033729C, 1)[0] == 0x04370089,
+        "fs_close_calls_fd_close": any(
+            i.mnemonic == "bl" and i.op_str == f"#{cfg.fd_close:#x}"
+            for i in disassemble(img.read(cfg.fs_close, 12), cfg.fs_close, thumb=True)  # type: ignore[arg-type]
+        ),
+        "fs_read_thumb_prologue": img.read(cfg.fs_read, 2) == bytes.fromhex("10b5"),  # type: ignore[arg-type]
+        "fd_write_thumb_prologue": img.read(cfg.fd_write, 2) == bytes.fromhex("f0b5"),  # type: ignore[arg-type]
+        "pool_alloc_table": (
+            img.read(cfg.pool_alloc, 4) == bytes.fromhex("0a460146")  # type: ignore[arg-type]
+            and img.words(0x1020DB34, 1)[0] == 0xC1F8AE18
+        ),
+        "pool_free_thumb": img.read(cfg.pool_free, 4) == bytes.fromhex("2b490022"),  # type: ignore[arg-type]
+        "memset_zero_thumb": img.read(cfg.memset_zero, 4) == bytes.fromhex("4ff00002"),  # type: ignore[arg-type]
+        "memcpy_arm": img.read(cfg.memcpy_arm, 4) == bytes.fromhex("030052e3"),  # type: ignore[arg-type]
+        "smp_registry_literal": img.words(0x10051BA8, 1)[0] == cfg.smp_registry,
+        "smp_ipi_handler_literal": img.words(0x10051BD8, 1)[0] == cfg.ipi_handler,
+        "smp_ipi_table_literal": img.words(0x10051BDC, 1)[0] == (cfg.ipi_slot - 4),  # type: ignore[operator]
+        "page0_all_zero_44b": all(w == 0 for w in img.words(cfg.page0_record, 11)),  # type: ignore[arg-type]
+        "page394_setup_entry": img.words(0xC183A9B0, 1)[0] == 0x018A0002,
+        "fw_banner_site": img.read(fb.site, len(fb.expected_site_bytes)) == fb.expected_site_bytes,
+        "fw_banner_large_table": img.words(0x104D0838, 1)[0] == fb.large_table,
+    }
+
+    return {
+        "all_verified": all(checks.values()),
+        "checks": checks,
+        "loader_symbols": {
+            "imu_site": hex(cfg.imu_site),  # type: ignore[arg-type]
+            "accel_read": hex(cfg.accel_read),  # type: ignore[arg-type]
+            "imu_success": hex(cfg.imu_success),  # type: ignore[arg-type]
+            "imu_failure": hex(cfg.imu_failure),  # type: ignore[arg-type]
+            "memset_zero": hex(cfg.memset_zero),  # type: ignore[arg-type]
+            "memcpy_arm": hex(cfg.memcpy_arm),  # type: ignore[arg-type]
+            "fs_set_path": hex(cfg.fs_set_path),  # type: ignore[arg-type]
+            "fs_open": hex(cfg.fs_open),  # type: ignore[arg-type]
+            "fs_close": hex(cfg.fs_close),  # type: ignore[arg-type]
+            "fs_read": hex(cfg.fs_read),  # type: ignore[arg-type]
+            "fd_close": hex(cfg.fd_close),  # type: ignore[arg-type]
+            "fd_write": hex(cfg.fd_write),  # type: ignore[arg-type]
+            "pool_alloc": hex(cfg.pool_alloc),  # type: ignore[arg-type]
+            "pool_free": hex(cfg.pool_free),  # type: ignore[arg-type]
+            "smp_registry": hex(cfg.smp_registry),  # type: ignore[arg-type]
+            "cpu_count_candidate": hex(cfg.cpu_count),  # type: ignore[arg-type]
+            "ipi_slot": hex(cfg.ipi_slot),  # type: ignore[arg-type]
+            "ipi_handler": hex(cfg.ipi_handler),  # type: ignore[arg-type]
+            "ipi_lock": hex(cfg.ipi_lock),  # type: ignore[arg-type]
+            "ipi_unlock": hex(cfg.ipi_unlock),  # type: ignore[arg-type]
+            "ipi_call": hex(cfg.ipi_call),  # type: ignore[arg-type]
+            "ipi_wait_done": hex(cfg.ipi_wait_done),  # type: ignore[arg-type]
+            "page0_record": hex(cfg.page0_record),  # type: ignore[arg-type]
+            "cell_addr": hex(cfg.cell_addr),  # type: ignore[arg-type]
+            "ui_service_phase": None,
+        },
+        "firmware_banner": {
+            "page_builder": hex(fb.page_builder),
+            "site": hex(fb.site),
+            "small": hex(fb.small),
+            "large": hex(fb.large),
+            "large_table": hex(fb.large_table),
+            "widget": hex(fb.widget),
+            "set_text": hex(fb.set_text),
+            "bind": hex(fb.bind),
+            "align": hex(fb.align),
+            "show": hex(fb.show),
+        },
+    }
+
+
 def run_recon(eg_bytes: bytes, *, strict: bool = True) -> dict:
     """Execute read-only static reconnaissance on an extracted Z fc EG module."""
     img = StockImage(eg_bytes, strict=strict)
@@ -213,6 +289,7 @@ def run_recon(eg_bytes: bytes, *, strict: bool = True) -> dict:
             "zebra_gate_b": zebra_b,
         },
         "imu_probe": _probe_imu_region(img),
+        "wlcp_symbols": _probe_wlcp_symbols(img),
         "ptp_service_table": ptp_table,
         "isp_lut_writers": isp_lut_writers,
         "mode_table_sample": _probe_mode_table(img)[:10],

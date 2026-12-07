@@ -15,48 +15,106 @@ from ..assembly import assemble, constant
 
 
 @dataclass(frozen=True)
+class FirmwareBannerConfig:
+    """Verified Z fc C 1.81 Setup -> Firmware version page banner anchors."""
+
+    page_builder: int = 0x104D030C
+    site: int = 0x104D047E
+    expected_site_bytes: bytes = bytes.fromhex("062c4ddbed4e4ff00005")
+    small: int = 0x104D051E
+    large: int = 0x104D0488
+    large_table: int = 0x10756D78
+    widget: int = 0x1044C1D4
+    set_text: int = 0x1044CEC2
+    bind: int = 0x1044C68A
+    align: int = 0x1044C6A6
+    show: int = 0x1044C674
+
+
+@dataclass(frozen=True)
 class ZfcLoaderConfig:
+    # Memory & DRAM alias windows (verified at 0x10215624)
     code_lo: int = 0x10020000
     code_hi: int = 0x10700000
     dram_alias: int = 0xCC400000 - 0x10000000
     ram_lo: int = 0xC1800000
     ram_hi: int = 0xC7A00000
-    # Verified Z fc C 1.81 IMU task hook anchors (from read-only recon):
+    # IMU task hook anchors (verified via static disassembly)
     imu_site: int | None = 0x10219842
     accel_read: int | None = 0x1021911C
     imu_success: int | None = 0x1021984A
     imu_failure: int | None = 0x102197B6
-    # Remaining firmware-specific symbols still requiring full C 1.81 verification:
-    cell_addr: int | None = None
-    fs_set_path: int | None = None
-    fs_open: int | None = None
-    fs_read: int | None = None
-    fs_close: int | None = None
-    pool_alloc: int | None = None
-    pool_free: int | None = None
+    # Memory primitives
+    memset_zero: int | None = 0x1019890C  # Thumb, 2-arg (dst, len)
+    memcpy_arm: int | None = 0x101989BC   # ARM, 3-arg (dst, src, len)
+    # SD card file I/O primitives
+    fs_success: int = 0x04370080
+    fs_set_path: int | None = 0x103370AE
+    fs_open: int | None = 0x103370B2
+    fs_close: int | None = 0x1033713E
+    fs_read: int | None = 0x10337224
+    fd_close: int | None = 0x102C63FE
+    fd_write: int | None = 0x102C647A
+    # Pool allocator (table 0xC1F8AE18 -> ARM 0x10036150)
+    pool_alloc: int | None = 0x1020DA74
+    pool_free: int | None = 0x1020DA86
+    # Cross-core SMP IPI (ARM mode)
+    smp_registry: int | None = 0xC2A2EC10
+    cpu_count: int | None = 0xC18EBB38      # Verify runtime == 2 in zfc-qemu
+    ipi_slot: int | None = 0xC2A126D8       # Table base 0xC2A126D4 + SGI1*4
+    ipi_handler: int | None = 0x100527A8
+    ipi_lock: int | None = 0x10051978
+    ipi_unlock: int | None = 0x100519A0
+    ipi_call: int | None = 0x100519B0
+    ipi_wait_done: int | None = 0x10051A54
+    # Page-0 record & optional cold-boot readiness flag
+    page0_record: int | None = 0xC18365F8   # Verify runtime quiescence in zfc-qemu
+    cell_addr: int | None = 0xC1836604      # page0_record + 0x0C
+    ui_service_phase: int | None = None     # Optional fast-start gate; locate in zfc-qemu
+    # Safety lock: keep False until zfc-qemu Setup -> Firmware version regression passes
+    qemu_verified: bool = False
 
     def require_full_symbols(self) -> None:
-        missing = [
-            name
-            for name in (
-                "imu_site",
-                "accel_read",
-                "imu_success",
-                "imu_failure",
-                "cell_addr",
-                "fs_set_path",
-                "fs_open",
-                "fs_read",
-                "fs_close",
-                "pool_alloc",
-                "pool_free",
-            )
-            if getattr(self, name) is None
-        ]
+        required = (
+            "imu_site",
+            "accel_read",
+            "imu_success",
+            "imu_failure",
+            "memset_zero",
+            "memcpy_arm",
+            "fs_set_path",
+            "fs_open",
+            "fs_close",
+            "fs_read",
+            "fd_close",
+            "fd_write",
+            "pool_alloc",
+            "pool_free",
+            "smp_registry",
+            "cpu_count",
+            "ipi_slot",
+            "ipi_handler",
+            "ipi_lock",
+            "ipi_unlock",
+            "ipi_call",
+            "ipi_wait_done",
+            "page0_record",
+            "cell_addr",
+        )
+        missing = [name for name in required if getattr(self, name) is None]
         if missing:
             raise ValueError(
                 "Cannot build resident flashable EG loader until Z fc C 1.81 symbols "
                 f"are verified and populated: {', '.join(missing)}"
+            )
+
+    def require_flash_ready(self) -> None:
+        """Refuse producing a flashable resident EG until symbols & QEMU regression are verified."""
+        self.require_full_symbols()
+        if not self.qemu_verified:
+            raise ValueError(
+                "Refusing flashable resident EG: zfc-qemu Setup -> Firmware version "
+                "multi-language regression has not been marked qemu_verified=True yet."
             )
 
 
