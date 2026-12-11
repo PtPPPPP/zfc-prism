@@ -45,9 +45,18 @@ uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
 
 若使用零样本恢复模式（不依赖第三方 `tables.json`），或自带局部 `tables.json`，可通过 `--zero-samples` / `--tables` 指定。
 
+### 4. 核对已导出的诊断文件
+
+```sh
+python -m zfc_prism analyze-nor --nor outputs/diag/NORBOOT.BIN --diag outputs/diag/DIAG.TXT
+```
+
+报告给出文件大小、SHA-256 和空白状态，核对日志的写入长度、两个起始字和 IMU 选择值。退出码 0 表示所提供的数据通过检查，1 表示字段缺失或不一致，2 表示文件读取或格式错误。省略 `--diag` 时只分析转储。文件来源仍需结合采集记录确认。
+
 ## 文档索引
 
 - [开发路线图 (Phase 0 ~ Phase 3)](docs/ROADMAP.md)
 - [Z fc C 1.81 地址与符号表](docs/ZFC-C181-ADDRESS-MAP.md)
 - [NOR 引导区只读探测与 SAPP 救砖规划](docs/SAPP-RECOVERY-PLAN.md)
 - [zfc-qemu 移植与多语言固件页回归方案](docs/QEMU-PORTING-PLAN.md)
+- [复现 Z fc QEMU 移植与原厂菜单回归](integrations/zfc-qemu/README.md)

@@ -93,3 +93,16 @@ pytest -v
 
 - **绝对禁止提交到 GitHub**：`inputs/*.bin` / `*.BIN` / `*.bi`、任何提取出的固件片段/字库原始表、或未经验证的可刷镜像。
 - 本仓库所有自研代码仅使用纯源码 + 纯整数偏移指纹，遵循仓库 `LICENSE`（MIT）与各模块注释标明的开源声明。
+
+
+## 2026-12-11 诊断回传核对
+
+工作区已出现 `outputs/diag/NORBOOT.BIN`、`DIAG.TXT` 和 `WL.LOG`。用 `analyze-nor` 复核的转储长 131,072 字节，非全零、非全 FF，SHA-256 为 `4d560f9be5cd2ab4b9a2d2a61849fa18ac2a41edd6a7edc274177788e50d31d4`。日志记录的写入长度和两个起始字与该转储一致。`IMU=01` 与 `IMU_WORD=00770001` 的低字节一致，`CPU=00000002`，`WL.LOG` 记录 `S=01`。这组数据与项目 QEMU 的空白 NOR、`IMU=00` 样例不同。采集设备及过程仍待确认。IMU 选择值对应项目中的六轴配置，实际陀螺仪采样仍待验证。
+
+在本项目根目录执行以下命令即可复核，原始转储和日志仅保存在本地。
+
+```sh
+python -m zfc_prism analyze-nor --nor outputs/diag/NORBOOT.BIN --diag outputs/diag/DIAG.TXT
+```
+
+原厂 QEMU 菜单回归已复测，英语、简体中文、繁体中文均显示 C 1.81，三份设备日志的未建模访问与复制拒绝计数均为 0。移植补丁与基线见 `integrations/zfc-qemu/README.md`。

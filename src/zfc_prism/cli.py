@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from .container import extract_eg_from_container
+from .diagnostics import analyze_nor_boot
 from .recon.probe_eg import run_recon
 from .wlcp import unpack_wlcp
 
@@ -91,6 +92,18 @@ def _cmd_inspect_wlcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_analyze_nor(args: argparse.Namespace) -> int:
+    try:
+        nor = pathlib.Path(args.nor).read_bytes()
+        diag = pathlib.Path(args.diag).read_text(encoding="ascii") if args.diag else None
+        report = analyze_nor_boot(nor, diag_text=diag)
+    except (OSError, ValueError) as exc:
+        print(f"analyze-nor: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 1 if diag is not None and not report["diag"]["consistent"] else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="zfc-prism", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -109,6 +122,11 @@ def main(argv: list[str] | None = None) -> int:
     p_wl = sub.add_parser("inspect-wlcp", help="Validate and inspect a WLCP v2 card patch file")
     p_wl.add_argument("file", help="Path to WL.PATCH")
     p_wl.set_defaults(func=_cmd_inspect_wlcp)
+
+    p_an = sub.add_parser("analyze-nor", help="Analyze dumped 128 KiB NORBOOT.BIN (and optional DIAG.TXT)")
+    p_an.add_argument("--nor", required=True, help="Path to NORBOOT.BIN (131072 bytes)")
+    p_an.add_argument("--diag", help="Optional path to DIAG.TXT")
+    p_an.set_defaults(func=_cmd_analyze_nor)
 
     args = ap.parse_args(argv)
     return args.func(args)
