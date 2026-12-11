@@ -1,0 +1,550 @@
+diff --git a/qemu/nikon-z30-display.c b/qemu/nikon-z30-display.c
+index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..6945633a0a20df4fdd9160d61b5afb4461e6696f 100644
+--- a/qemu/nikon-z30-display.c
++++ b/qemu/nikon-z30-display.c
+@@ -475,7 +475,8 @@ static bool z30_setup_access(Z30LabState *s, hwaddr addr, unsigned size,
+ {
+     unsigned off = addr - 0x04280000;
+     unsigned i = off / 4;
+-    bool config = off == 0x30 || off == 0x34 || off == 0x38 || off == 0x44 ||
++    /* Z fc C1.81 100539cc..10053b24 also RMWs pinmux 0x3c and 0x40. */
++    bool config = (off >= 0x30 && off <= 0x44) ||
+         (s->recovery_profile && off >= 0x64 && off <= 0x70) || /* 101f2538 indexed configuration */
+         (off >= 0x78 && off <= 0x88) || (off >= 0x1000 && off <= 0x1014) ||
+         off == 0x1024 || (off >= 0x1138 && off <= 0x114c) ||
+@@ -504,7 +505,7 @@ static bool z30_setup_access(Z30LabState *s, hwaddr addr, unsigned size,
+         }
+         if (s->recovery_profile && (off == 0x7004 || off == 0x7008)) { z30_clock_irq(s); }
+     } else {
+-        if (!s->setup_written[i] && off != 0x34 && off != 0x38 && off != 0x44 && !runtime_gate &&
++        if (!s->setup_written[i] && !(off >= 0x34 && off <= 0x44) && !runtime_gate &&
+             !(s->recovery_profile && (off == 0x7008 || off == 0x700c))) { return false; }
+         *value = s->setup_regs[i];
+     }
+@@ -2300,7 +2301,7 @@ static bool z30_copy_access(Z30LabState *s, hwaddr addr, unsigned size,
+         if (i == 6 && (*value & 3) == 3 && !(s->copy_regs[ch][6] & 1)) {
+             uint32_t *r = s->copy_regs[ch];
+             uint64_t len = (uint64_t)r[0] + 1;
+-            bool source_ok = (r[1] >= 0x10000000 && (uint64_t)r[1] + len <= 0x1207e03a) ||
++            bool source_ok = (r[1] >= 0x10000000 && (uint64_t)r[1] + len <= 0x12220000) ||
+                              z30_copy_ram_range(r[1], len);
+             if (r[3] != 0x30f00 || r[4] != 0x30f00 || r[5] != 0 ||
+                 !source_ok || !z30_copy_ram_range(r[2], len)) {
+@@ -2381,7 +2382,7 @@ static void z30_graphics_capture_memory(const char *prefix, unsigned reg,
+     if (z30_display_ram_range(addr,length)) { limit = (uint64_t)addr+length; }
+     else if (addr >= 0xb045f200 && addr < 0xb3ccb400) { limit = 0xb3ccb400; }
+     else if (addr >= 0xd2d00000 && addr < 0xdb53b000) { limit = 0xdb53b000; }
+-    else if (addr >= 0x10020000 && addr < 0x12020000) { limit = 0x12020000; }
++    else if (addr >= 0x10020000 && addr < 0x12220000) { limit = 0x12220000; }
+     else { return; }
+     length = MIN(MIN(length, limit - addr), 0x800000);
+     if (!length) { return; }
+@@ -3181,7 +3182,7 @@ static uint64_t z30_unknown_read(void *opaque, hwaddr addr, unsigned size)
+         z30_mmio_trace(addr, size, false, s->channel_control[2]);
+         return s->channel_control[2];
+     }
+-    if (s->recovery_profile && addr >= 0x12020000 && addr + size <= 0x14000000) {
++    if (s->recovery_profile && addr >= 0x12220000 && addr + size <= 0x14000000) {
+         fill_value = size == 4 ? UINT32_MAX : ((UINT64_C(1) << (size * 8)) - 1);
+         z30_mmio_trace(addr, size, false, fill_value);
+         return fill_value;
+@@ -3576,17 +3577,22 @@ static void z30_common_init(MachineState *machine, bool boot_profile, bool gic_v
+         }
+         g_autofree char *hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar *)data,length);
+         const char *version = g_getenv("Z30_MODULE_HOST_VERSION");
+-        const char *expected = "8a99ced2d8220729ba067587b0624bf30c81757abc5d728768134b1c7fd457fa";
+-        gsize expected_length = 33939514;
++        const char *patched = g_getenv("Z30_PATCHED_EG_SHA256");
++        const char *expected = "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3";
++        gsize expected_length = 35021690;
++        bool patched_ok = false;
+         if (version) {
+             if (!strcmp(version,"1")) expected="231dbc03c11b47050b64c83b334c987c495ac104ac44896b759613f5a874c292";
+             else if (!strcmp(version,"2")) expected="0cd0d0c57b97fc364d7afc6682765218a4d28fe06473c98f4635799dd29ebea5";
+             else { error_report("Unknown diagnostic module host version"); exit(1); }
+             expected_length=33958810;
+             fprintf(stderr,"Z30_MODULE_HOST_DIAGNOSTIC version=%s\n",version);
++        } else if (patched && strlen(patched) == 64 && length <= 0x02200000 && !strcmp(hash, patched)) {
++            patched_ok = true;
++            fprintf(stderr,"Z30_PATCHED_EG_DIAGNOSTIC sha256=%s length=%zu\n",patched,(size_t)length);
+         }
+-        if (length != expected_length || strcmp(hash,expected)) {
+-            error_report("Wrong Z30 C1.20 main fingerprint"); exit(1);
++        if (!patched_ok && (length != expected_length || strcmp(hash,expected))) {
++            error_report("Wrong Z fc C1.81 main fingerprint"); exit(1);
+         }
+         rom_add_blob_fixed("z30-main-payload", data, length, 0x10020000);
+         /* Initial RAM data is supplied explicitly by the function-test launcher.
+diff --git a/qemu/nikon-z30-gpu.h b/qemu/nikon-z30-gpu.h
+index 411a35b2871e2e2172fc9d00dff01c1fedc1e528..444471e6aa6c7d2730a379a48e67308c89672771 100644
+--- a/qemu/nikon-z30-gpu.h
++++ b/qemu/nikon-z30-gpu.h
+@@ -35,7 +35,7 @@ typedef struct Z30GPU {
+ 
+ static bool z30_gpu_range(uint32_t addr, uint64_t bytes, bool write)
+ {
+-    return z30_display_ram_range(addr,bytes) || (!write && bytes && addr>=0x10020000 && (uint64_t)addr+bytes<=0x1207e03a);
++    return z30_display_ram_range(addr,bytes) || (!write && bytes && addr>=0x10020000 && (uint64_t)addr+bytes<=0x12220000);
+ }
+ 
+ static double z30_gpu_f32(uint32_t word)
+diff --git a/qemu/nikon-z30.c b/qemu/nikon-z30.c
+index 5e118683532dd45f3b6056b0bce87f3c0a3098a6..fb14e93d3f8ac7d7eb743b52fdda76e9e25f6892 100644
+--- a/qemu/nikon-z30.c
++++ b/qemu/nikon-z30.c
+@@ -15,8 +15,8 @@
+ #include "target/arm/cpu.h"
+ 
+ #define Z30_BASE 0x10020000
+-#define Z30_SIZE 33939514
+-#define Z30_HASH "8a99ced2d8220729ba067587b0624bf30c81757abc5d728768134b1c7fd457fa"
++#define Z30_SIZE 35021690
++#define Z30_HASH "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
+ 
+ typedef struct Z30State {
+     MemoryRegion rom, ram, aux, scratch, unknown, uart, io[3];
+@@ -286,7 +286,7 @@ static void z30_init_common(MachineState *machine, bool assisted)
+         g_autofree char *hash = g_compute_checksum_for_data(G_CHECKSUM_SHA256,
+                                                (const guchar *)data, length);
+         if (length != Z30_SIZE || strcmp(hash, Z30_HASH)) {
+-            error_report("Expected extracted Z30 C1.20 main: %u bytes, SHA256 %s",
++            error_report("Expected extracted Z fc C1.81 main: %u bytes, SHA256 %s",
+                           Z30_SIZE, Z30_HASH);
+             exit(1);
+         }
+diff --git a/qemu/prepare_source.py b/qemu/prepare_source.py
+index 9960911f64985b1e51b5f8626fbc5db881998bdb..027cc5ca33a353146784866d988d17f0eb1fd8b8 100644
+--- a/qemu/prepare_source.py
++++ b/qemu/prepare_source.py
+@@ -71,7 +71,28 @@ static sd_rsp_type_t sd_cmd_STOP_TRANSMISSION(SDState *sd, SDRequest req)
+     if marker not in original:
+         if old_block not in original:
+             raise ValueError('Unexpected SD CMD12 source')
+-        path.write_text(original.replace(old_block, new_block, 1))
++        original = original.replace(old_block, new_block, 1)
++        path.write_text(original)
++    # SD Physical Layer Spec: ACMD22 (SEND_NUM_WR_BLOCKS) sends a 32-bit MSB-first
++    # (big-endian) block count; upstream QEMU 10.2.4 passes host little-endian &sd->blk_written.
++    acmd22_old = '''/* ACMD22 */
++static sd_rsp_type_t sd_acmd_SEND_NUM_WR_BLOCKS(SDState *sd, SDRequest req)
++{
++    return sd_cmd_to_sendingdata(sd, req, 0,
++                                 &sd->blk_written, sizeof(sd->blk_written));
++}'''
++    acmd22_new = '''/* ACMD22 */
++static sd_rsp_type_t sd_acmd_SEND_NUM_WR_BLOCKS(SDState *sd, SDRequest req)
++{
++    uint8_t num_wr_blocks[4];
++    stl_be_p(num_wr_blocks, sd->blk_written);
++    return sd_cmd_to_sendingdata(sd, req, 0,
++                                 num_wr_blocks, sizeof(num_wr_blocks));
++}'''
++    if 'stl_be_p(num_wr_blocks, sd->blk_written)' not in original:
++        if acmd22_old not in original:
++            raise ValueError('Unexpected SD ACMD22 source')
++        path.write_text(original.replace(acmd22_old, acmd22_new, 1))
+     print('Prepared Z30 board:', root)
+ 
+ if __name__ == '__main__':
+diff --git a/tests/verify.py b/tests/verify.py
+index b9a371e7dfa2cdfa044d29950f8ef143a62ccd0a..48e01a366e8dec6b3d96f21109c4d3fb5cf067c9 100644
+--- a/tests/verify.py
++++ b/tests/verify.py
+@@ -57,8 +57,8 @@ def check_boot(binary, image, profile, cpus):
+                 r.command('z0,100200ac,4')
+                 main = image.read_bytes()
+                 result['reset_copies'] = []
+-                for source, dest, length in [(0x11f81c94, 0xc1800000, 0xf8258),
+-                                             (0x12079f00, 0xc2b10000, 0xfb0)]:
++                for source, dest, length in [(0x120893d4, 0xc1800000, 0xf8e58),
++                                             (0x12182240, 0xc2a80000, 0xfb0)]:
+                     got = r.memory(dest, length)
+                     expected = main[source-0x10020000:source-0x10020000+length]
+                     same = got == expected
+@@ -76,7 +76,7 @@ def check_boot(binary, image, profile, cpus):
+                         assert r.command(f'Z0,{pc:x},4') == 'OK'
+                         reply, timed = bounded_continue(r)
+                         regs = r.registers()
+-                        value = int.from_bytes(r.memory(0xc18ec5b0, 4), 'little')
++                        value = int.from_bytes(r.memory(0xc18ed078, 4), 'little')
+                         item = dict(name=name, reply=reply, timed_out=timed,
+                                     registers=regs, barrier=value)
+                         result['checkpoints'].append(item)
+@@ -101,7 +101,7 @@ def check_boot(binary, image, profile, cpus):
+                 result['cores'].append(r.registers())
+             r.command('Hg1')
+             result['mailbox'] = r.memory(0x04008ffc, 4).hex()
+-            result['barrier'] = r.memory(0xc18ec5b0, 4).hex()
++            result['barrier'] = r.memory(0xc18ed078, 4).hex()
+             if profile == 'zero':
+                 assert 0x100208e0 <= int(result['cores'][0]['r15'], 16) <= 0x100208fc
+             elif cpus == 1:
+@@ -171,7 +171,7 @@ def main():
+         wrong.write_bytes(b'not a Z30 firmware')
+         rejected = subprocess.run([str(a.qemu), '-M', 'nikon-z30', '-display', 'none',
+                                    '-bios', str(wrong)], capture_output=True, text=True, timeout=10)
+-        assert rejected.returncode != 0 and 'Expected extracted Z30' in rejected.stderr
++        assert rejected.returncode != 0 and 'Expected extracted Z fc' in rejected.stderr
+     result = dict(input_guard_rejects_wrong_firmware=True,
+                   qemu_version=subprocess.check_output([str(a.qemu), '--version'], text=True),
+                   device_controls=[check_devices(a.qemu, v) for v in ('zero', 'assisted')])
+diff --git a/tools/display_session.py b/tools/display_session.py
+index 90d14e95208fc87e785de6347f6992494a7ea090..b98eb00bfd1066732d65f7678be2e716ea8a038e 100644
+--- a/tools/display_session.py
++++ b/tools/display_session.py
+@@ -29,7 +29,7 @@ def png_from_ppm(data):
+     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b'')
+ 
+ class Session:
+-    def __init__(self,prefix,*,firmware_image=None,host_version=None,sd_image=None,sd_trace=False,device_env=None,icount_shift=6,fresh=False):
++    def __init__(self,prefix,*,firmware_image=None,host_version=None,sd_image=None,sd_snapshot=True,sd_trace=False,device_env=None,icount_shift=6,fresh=False):
+         if type(icount_shift) is not int or not 0 <= icount_shift <= 10:
+             raise ValueError('icount_shift must be an integer in 0..10')
+         self.out=ROOT/'.local'/prefix
+@@ -37,7 +37,8 @@ class Session:
+         self.graphics=self.out/'graphics'; self.graphics.mkdir(exist_ok=True)
+         with socket.socket() as sock:
+             sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+-        self.args=command(ROOT/'.build/build/qemu-system-arm',firmware_image or DEFAULT_FIRMWARE,'assisted',2,port,True,host_version=host_version,sd_image=sd_image)
++        patched_sha = (device_env or {}).get('Z30_PATCHED_EG_SHA256')
++        self.args=command(ROOT/'.build/build/qemu-system-arm',firmware_image or DEFAULT_FIRMWARE,'assisted',2,port,True,host_version=host_version,sd_image=sd_image,sd_snapshot=sd_snapshot,patched_sha256=patched_sha)
+         self.args[self.args.index('-M')+1]='nikon-z30-display'
+         self.args+=['-icount',f'shift={icount_shift},align=off,sleep=off','-d','guest_errors']
+         if sd_trace:
+@@ -152,9 +153,17 @@ class Session:
+             try:
+                 if (self.graphics/'gui-latest.ppm').exists(): self.frame('last-observed')
+                 tasks=[]
+-                for cell in (0xc2b6f008,0xc2b7a2e8,0xc2b7c580):
+-                    raw=r.memory(cell,0xd8); sp=struct.unpack_from('<I',raw,0xbc)[0]
+-                    tasks.append(dict(cell=hex(cell),raw=raw.hex(),saved_sp=hex(sp),stack=r.memory(sp,256).hex() if sp else None))
++                table=int.from_bytes(r.memory(0xc18ebb00,4),'little')
++                if table:
++                    raw_tbl=r.memory(table,256*0xd8)
++                    for i in range(256):
++                        cell_bytes=raw_tbl[i*0xd8:(i+1)*0xd8]
++                        tid=struct.unpack_from('<I',cell_bytes,8)[0]
++                        if not tid: continue
++                        name=cell_bytes[0xcc:0xd4].split(b'\0')[0].decode('ascii',errors='replace')
++                        if name in ('InitTask','APPMENU','APP_OBS'):
++                            sp=struct.unpack_from('<I',cell_bytes,0xbc)[0]
++                            tasks.append(dict(name=name,cell=hex(table+i*0xd8),raw=cell_bytes.hex(),saved_sp=hex(sp),stack=r.memory(sp,256).hex() if sp else None))
+                 self.audit.append(dict(final_tasks=tasks))
+             except (OSError,ValueError,EOFError) as exc: self.audit.append(dict(capture_error=str(exc)))
+             self.write_audit()
+@@ -168,8 +177,9 @@ def main():
+     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--prefix',default='menu-session')
+     a=p.parse_args(); s=Session(a.prefix)
+     try:
+-        s.input(0x102355ee,[0xc182e688,1]); s.run_for(3); print(s.frame('01-menu'),flush=True)
+-        s.input(0x103ce96e,[0x27e]); s.run_for(2); print(s.frame('03-enter'),flush=True)
+-        s.input(0x103ce96e,[0x255]); s.run_for(2); print(s.frame('04-back'),flush=True)
++        s.input(0x103573a2,[]); s.run_for(1)
++        s.input(0x102328b6,[0xc1832320,1]); s.run_for(3); print(s.frame('01-menu'),flush=True)
++        s.input(0x103c6360,[0x27e]); s.run_for(2); print(s.frame('03-enter'),flush=True)
++        s.input(0x103c6360,[0x255]); s.run_for(2); print(s.frame('04-back'),flush=True)
+     finally: s.close()
+ if __name__=='__main__': main()
+diff --git a/tools/gui.py b/tools/gui.py
+index 76afabaad2672006f8c9a985c3d1139892ead866..77d0788ad4885eb48619c8525042e8c0bf65e59b 100644
+--- a/tools/gui.py
++++ b/tools/gui.py
+@@ -17,11 +17,11 @@ from raw_source import resolve_inputs,device_options,audit_inputs
+ 
+ EVENTS={'up':0x253,'down':0x254,'left':0x257,'right':0x258,'ok':0x27e,'back':0x255}
+ 
+-PAGE='''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Z30 原厂菜单</title>
++PAGE='''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Z fc 原厂菜单</title>
+ <style>body{background:#17191d;color:#eee;font:16px system-ui;margin:30px auto;max-width:1000px}h1{font-size:23px}.layout{display:flex;gap:24px;align-items:center;flex-wrap:wrap}img{width:min(720px,95vw);aspect-ratio:auto 3/2;height:auto;background:#000;image-rendering:auto}.pad{display:grid;grid-template-columns:repeat(3,64px);gap:8px}button,a.button{padding:14px 8px;background:#333842;color:white;border:1px solid #626873;border-radius:7px;cursor:pointer}button:disabled,a[aria-disabled="true"]{opacity:.4;pointer-events:none}a.button{text-decoration:none;display:inline-block}p{line-height:1.6;color:#abb2bd}.status{min-height:26px;color:#ffd629}</style>
+-<h1>Nikon Z30 · 原厂菜单</h1><div class="status" id="status" role="status" aria-live="polite">正在启动…</div><div class="layout"><img id="lcd" alt="原厂固件绘制画面"><div><div class="pad"><span></span><button data-key="up">↑</button><span></span><button data-key="left">←</button><button data-key="ok">OK</button><button data-key="right">→</button><span></span><button data-key="down">↓</button><span></span><button data-key="back" style="grid-column:span 3">返回</button></div></div></div>
++<h1>Nikon Z fc · 原厂菜单</h1><div class="status" id="status" role="status" aria-live="polite">正在启动…</div><div class="layout"><img id="lcd" alt="原厂固件绘制画面"><div><div class="pad"><span></span><button data-key="up">↑</button><span></span><button data-key="left">←</button><button data-key="ok">OK</button><button data-key="right">→</button><span></span><button data-key="down">↓</button><span></span><button data-key="back" style="grid-column:span 3">返回</button></div></div></div>
+ <p>方向键移动，Enter 确认，Escape / Backspace 返回。等待操作完成后再输入。</p><p>显示来自原厂绘制缓冲区；当前使用原厂 API 辅助输入。拍摄、实时取景和物理 LCD 扫描尚未验证。</p>
+-<div style="display:flex;gap:8px;margin-top:16px"><button data-action="pause" id="pause">暂停</button><button data-action="restart">重启模拟器</button><a class="button" id="save" href="/snapshot.png" download="z30-lcd.png" aria-disabled="true">保存 LCD 画面</a></div>
++<div style="display:flex;gap:8px;margin-top:16px"><button data-action="pause" id="pause">暂停</button><button data-action="restart">重启模拟器</button><a class="button" id="save" href="/snapshot.png" download="zfc-lcd.png" aria-disabled="true">保存 LCD 画面</a></div>
+ <script>
+ const token='TOKEN';const allowKeys=true;
+ let ready=false,pending=false,stamp=-1;
+@@ -124,7 +124,9 @@ class Camera:
+                         if self.stop.is_set(): break
+                         if self.view=='raw': self.prepare_raw(s)
+                         elif self.view=='liveview': liveview_session.start(s)
+-                        else: s.input(0x102355ee,[0xc182e688,1])
++                        else:
++                            s.input(0x103573a2,[]); s.run_for(1)
++                            s.input(0x102328b6,[0xc1832320,1])
+                         s.run_for(3); self.capture(s)
+                         if not self.png: raise RuntimeError('原厂固件尚未产生图形帧')
+                         s.frame('boot')
+@@ -162,7 +164,7 @@ class Camera:
+                         continue
+                     self.update(busy=True,message='正在执行：'+key)
+                     if self.view in ('liveview','raw'): liveview_session.refresh(s)
+-                    else: s.input(0x103ce96e,[EVENTS[key]])
++                    else: s.input(0x103c6360,[EVENTS[key]])
+                     s.run_for(.8)
+                     self.capture(s); s.frame(f'action-{len(s.audit):04d}-{key}')
+                     self.update(busy=False,message=message)
+@@ -207,7 +209,7 @@ class Camera:
+ def main():
+     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--port',type=int,default=8766); p.add_argument('--prefix',default='interactive-menu')
+     p.add_argument('--view',choices=('menu','liveview','raw'),default='menu')
+-    p.add_argument('--firmware',type=Path,help='Locally supplied extracted Z30 C1.20 MAIN')
++    p.add_argument('--firmware',type=Path,help='Locally supplied extracted Z fc C1.81 MAIN')
+     p.add_argument('--raw',type=Path); p.add_argument('--ingress',type=Path)
+     p.add_argument('--demo',choices=('gradient','inverse'))
+     a=p.parse_args()
+@@ -221,10 +223,10 @@ def main():
+         start=page.index('<p>方向键'); end=page.index('<script>',start)
+         controls=page[page.index('<div style="display:flex;gap:8px;margin-top:16px">'):end]
+         page=page[:start]+'<p>原厂取景图层叠加动态色条。预览由模拟器直接输入处理后缓冲区，传感器、ISP、自动对焦和拍摄尚未实现；曝光文字仍不完整。</p>'+controls+page[end:]
+-        page=page.replace('Nikon Z30 · 原厂菜单','Nikon Z30 · 实验取景').replace('<title>Z30 原厂菜单</title>','<title>Z30 实验取景</title>')
++        page=page.replace('Nikon Z fc · 原厂菜单','Nikon Z fc · 实验取景').replace('<title>Z fc 原厂菜单</title>','<title>Z fc 实验取景</title>')
+         page=page.replace("const allowKeys=true;", "const allowKeys=false;")
+         if a.view=='raw':
+-            page=page.replace('Nikon Z30 · 实验取景','Nikon Z30 · RAW 取景').replace('<title>Z30 实验取景</title>','<title>Z30 RAW 取景</title>')
++            page=page.replace('Nikon Z fc · 实验取景','Nikon Z fc · RAW 取景').replace('<title>Z fc 实验取景</title>','<title>Z fc RAW 取景</title>')
+             page=page.replace('原厂取景图层叠加动态色条。预览由模拟器直接输入处理后缓冲区，传感器、ISP、自动对焦和拍摄尚未实现；曝光文字仍不完整。',
+                               '合成 RAW 经功能性图像处理后送入原厂 LCD，字体和图标来自原厂固件；曝光文字仍不完整。切换场景会重启模拟器。')
+             if camera.demo is not None:
+@@ -234,7 +236,7 @@ def main():
+         def log_message(self,*args): pass
+         def reply(self,status,kind,data,*,download=False):
+             self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(data)))
+-            if download: self.send_header('Content-Disposition','attachment; filename="z30-lcd.png"')
++            if download: self.send_header('Content-Disposition','attachment; filename="zfc-lcd.png"')
+             self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(data)
+         def do_GET(self):
+             if self.path=='/': return self.reply(200,'text/html; charset=utf-8',page.replace('TOKEN',camera.token).encode())
+@@ -267,7 +269,7 @@ def main():
+             return self.reply(202 if accepted else 409,'application/json',json.dumps(dict(accepted=accepted)).encode())
+     server=http.server.ThreadingHTTPServer(('127.0.0.1',a.port),Handler)
+     camera.worker.start()
+-    print(f'Z30 menu: http://127.0.0.1:{a.port}',flush=True)
++    print(f'Z fc menu: http://127.0.0.1:{a.port}',flush=True)
+     try: server.serve_forever()
+     except KeyboardInterrupt: pass
+     finally:
+diff --git a/tools/probe_boot.py b/tools/probe_boot.py
+index 2fa3752b4780173a4e54e981b11007224ee7e327..760c27b0f9c42f9d6160fcde809b1be07cf846fe 100644
+--- a/tools/probe_boot.py
++++ b/tools/probe_boot.py
+@@ -78,7 +78,7 @@ def probe(seconds=5, prefix='boot-frontier', breakpoints=(), display=False, real
+                 if not 0 < length <= 65536: raise ValueError('memory capture length must be 1..65536')
+                 result['memory'][spec] = r.memory(address,length).hex()
+             if tasks:
+-                table=int.from_bytes(r.memory(0xc18eb03c,4),'little')
++                table=int.from_bytes(r.memory(0xc18ebb00,4),'little')
+                 raw=r.memory(table,256*0xd8)
+                 (out/f'{prefix}-tasks.bin').write_bytes(raw)
+                 result['tasks']=[]
+diff --git a/tools/run.py b/tools/run.py
+index 31fdef16969769ac68ee363d267c6f8e468f8113..478a08d1a2cab52447126be797785e0e27fd0015 100644
+--- a/tools/run.py
++++ b/tools/run.py
+@@ -7,36 +7,41 @@ import subprocess
+ from pathlib import Path
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+-DEFAULT_FIRMWARE = ROOT / '.local/firmware/eg2090_0120a0.bi'
+-STOCK_SIZE = 33939514
+-STOCK_HASH = '8a99ced2d8220729ba067587b0624bf30c81757abc5d728768134b1c7fd457fa'
++DEFAULT_FIRMWARE = ROOT / '.local/firmware/eg1985_018100.bi'
++STOCK_SIZE = 35021690
++STOCK_HASH = 'cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3'
+ HOST_HASHES = {
+     '1': (33958810, '231dbc03c11b47050b64c83b334c987c495ac104ac44896b759613f5a874c292'),
+     '2': (33958810, '0cd0d0c57b97fc364d7afc6682765218a4d28fe06473c98f4635799dd29ebea5'),
+ }
+ 
+-def firmware(path, host_version=None):
++def firmware(path, host_version=None, *, patched_sha256=None):
+     path = path.resolve()
+     data = path.read_bytes()
++    digest = hashlib.sha256(data).hexdigest()
++    if host_version is None and patched_sha256 is not None:
++        if len(patched_sha256) == 64 and len(data) <= 0x02200000 and digest == patched_sha256:
++            return path
+     expected = (STOCK_SIZE, STOCK_HASH) if host_version is None else HOST_HASHES[str(host_version)]
+-    if (len(data), hashlib.sha256(data).hexdigest()) != expected:
+-        raise ValueError('Expected extracted Z30 C1.20 main, not an update container or Z7 payload')
++    if (len(data), digest) != expected:
++        raise ValueError('Expected extracted Z fc C1.81 main, not an update container or wrong payload')
+     return path
+ 
+-def command(binary, image, profile='assisted', cpus=2, gdb_port=None, paused=False, *, host_version=None, sd_image=None):
++def command(binary, image, profile='assisted', cpus=2, gdb_port=None, paused=False, *, host_version=None, sd_image=None, sd_snapshot=True, patched_sha256=None):
+     if cpus not in (1, 2) or profile not in ('zero', 'assisted'):
+         raise ValueError('Unsupported Z30 profile or CPU count')
+     name = 'nikon-z30' if profile == 'zero' else 'nikon-z30-assisted'
+     args = [str(binary), '-M', name, '-smp', str(cpus), '-accel', 'tcg,thread=single',
+             '-display', 'none', '-serial', 'none', '-monitor', 'none',
+             '-chardev', 'stdio,id=z30uart',
+-            '-bios', str(firmware(image, host_version))]
++            '-bios', str(firmware(image, host_version, patched_sha256=patched_sha256))]
+     if sd_image is not None:
+         sd_image = Path(sd_image).resolve()
+         if not sd_image.is_file() or ',' in str(sd_image):
+             raise ValueError('SD image must be a regular local file without comma in its path')
+-        # Writes go to QEMU's temporary overlay, never to the input card image.
+-        args += ['-drive', f'file={sd_image},if=sd,index=0,format=raw,snapshot=on']
++        # Writes go to QEMU's temporary overlay when sd_snapshot=True.
++        snap = 'on' if sd_snapshot else 'off'
++        args += ['-drive', f'file={sd_image},if=sd,index=0,format=raw,snapshot={snap}']
+     for cpu in range(cpus):
+         args += ['-device', f'loader,addr=0x10020000,cpu-num={cpu}']
+     if gdb_port is not None:
+diff --git a/tests/verify_firmware_update_qemu.py b/tests/verify_firmware_update_qemu.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0bc069de3fe62847fba34a8b4e7875779379690
+--- /dev/null
++++ b/tests/verify_firmware_update_qemu.py
+@@ -0,0 +1,149 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++"""Verify Z fc C 1.81 Setup -> Firmware version rendering across 3 languages in zfc-qemu."""
++
++import hashlib
++import json
++import shutil
++import struct
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent.parent
++sys.path.insert(0, str(ROOT / "tools"))
++
++import display_session  # noqa: E402
++
++INIT_SLEEP_PC = 0x100531BC
++CLEAR_BLOCKER_FN = 0x103573A2
++START_APP_FN = 0x102328B6
++APPMENU_OBJ = 0xC1832320
++MENU_KEY_FN = 0x103C6360
++PROP_GET_FN = 0x1045D964
++PROP_SET_FN = 0x1045D970
++UI_LANG_SYNC_FN = 0x1044ACB0
++PROP_LANGUAGE_ID = 0x1400
++
++CPU_COUNT_ADDR = 0xC18EBAFC
++SMP_REGISTRY_ADDR = 0xC2A2EC10
++CELL_ADDR = 0xC1836604
++
++# Observed Z fc C 1.81 menu key events (0x103c6360)
++KEY_UP = 0x253
++KEY_LEFT = 0x255
++KEY_RIGHT = 0x256
++
++# From MY MENU initial focus -> tab rail -> Retouch -> Setup -> enter Setup -> wrap up to Firmware version -> enter
++NAV_SEQUENCE = [
++    ("left_rail", KEY_LEFT),
++    ("up_retouch", KEY_UP),
++    ("up_setup", KEY_UP),
++    ("enter_setup", KEY_RIGHT),
++    ("wrap_fw_version", KEY_UP),
++    ("open_fw_version", KEY_RIGHT),
++]
++
++LANGUAGES = [
++    ("en", 4),
++    ("zh_hans", 26),
++    ("zh_hant", 27),
++]
++
++
++def _u32(session: display_session.Session, addr: int) -> int:
++    return struct.unpack("<I", session.remote.memory(addr, 4))[0]
++
++
++def _sha256_file(path: Path) -> str:
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def run_language_case(out_dir: Path, lang: str, lang_id: int) -> dict:
++    prefix = f"verify-firmware-update/{lang}"
++    shutil.rmtree(ROOT / ".local" / prefix, ignore_errors=True)
++    s = display_session.Session(prefix, fresh=True)
++    try:
++        s.run_to(INIT_SLEEP_PC)
++        cpu_count = _u32(s, CPU_COUNT_ADDR)
++        smp_init = _u32(s, SMP_REGISTRY_ADDR)
++        smp_mask = _u32(s, SMP_REGISTRY_ADDR + 0x14)
++        cell_boot = _u32(s, CELL_ADDR)
++        assert cpu_count == 2, f"[{lang}] Expected CPU_COUNT==2, got {cpu_count}"
++        assert smp_init == 1, f"[{lang}] Expected SMP_REGISTRY==1, got {smp_init}"
++        assert smp_mask == 3, f"[{lang}] Expected online mask==0x3, got 0x{smp_mask:x}"
++        assert cell_boot == 0, f"[{lang}] Expected CELL==0 at boot, got {cell_boot}"
++
++        s.input(PROP_SET_FN, [PROP_LANGUAGE_ID, lang_id])
++        got_lang = int(s.input(PROP_GET_FN, [PROP_LANGUAGE_ID])["registers"]["r0"], 16)
++        assert got_lang == lang_id, f"[{lang}] Expected PROP_GET(0x1400)=={lang_id}, got {got_lang}"
++        s.input(UI_LANG_SYNC_FN, [])
++
++        s.input(CLEAR_BLOCKER_FN, [])
++        s.run_for(1.0)
++        s.input(START_APP_FN, [APPMENU_OBJ, 1])
++        s.run_for(3.0)
++
++        menu_png = s.frame("00-menu")
++        menu_sha = _sha256_file(menu_png)
++
++        step_hashes = {}
++        for step_name, ev in NAV_SEQUENCE:
++            s.input(MENU_KEY_FN, [ev])
++            s.run_for(0.8)
++            frame_path = s.frame(step_name)
++            step_hashes[step_name] = _sha256_file(frame_path)
++
++        cell_fw = _u32(s, CELL_ADDR)
++        assert cell_fw == 0, f"[{lang}] Expected CELL==0 on Firmware version screen, got {cell_fw}"
++
++        fw_png = out_dir / f"{lang}-fw-version.png"
++        shutil.copyfile(s.out / "open_fw_version.png", fw_png)
++        fw_sha = _sha256_file(fw_png)
++        assert fw_sha != menu_sha, f"[{lang}] Frame did not change between menu and Firmware version"
++        assert fw_sha != step_hashes["wrap_fw_version"], f"[{lang}] open_fw_version did not change frame"
++
++        calls = [item for item in s.audit if "function" in item]
++        assert calls, f"[{lang}] No diagnostic calls recorded"
++        for call_item in calls:
++            assert call_item.get("completed") is True, f"[{lang}] Incomplete call: {call_item}"
++            assert call_item.get("context_restored") is True, f"[{lang}] Context not restored: {call_item}"
++    finally:
++        s.close()
++
++    devices_log = (ROOT / ".local" / prefix / "devices.log").read_text(errors="replace")
++    unmodeled = devices_log.count("Z30_LAB_UNMODELED")
++    copy_reject = devices_log.count("Z30_COPY_REJECT")
++    assert unmodeled == 0, f"[{lang}] Found {unmodeled} Z30_LAB_UNMODELED entries"
++    assert copy_reject == 0, f"[{lang}] Found {copy_reject} Z30_COPY_REJECT entries"
++
++    return {
++        "language": lang,
++        "prop_0x1400": lang_id,
++        "cpu_count": cpu_count,
++        "smp_mask": hex(smp_mask),
++        "cell_boot": cell_boot,
++        "cell_fw_screen": cell_fw,
++        "menu_sha256": menu_sha,
++        "fw_version_sha256": fw_sha,
++        "png": str(fw_png),
++        "call_count": len(calls),
++        "unmodeled": unmodeled,
++        "copy_reject": copy_reject,
++    }
++
++
++def main() -> int:
++    out_dir = ROOT / ".local" / "verify-firmware-update"
++    out_dir.mkdir(parents=True, exist_ok=True)
++    results = [run_language_case(out_dir, lang, lang_id) for lang, lang_id in LANGUAGES]
++
++    fw_hashes = {item["fw_version_sha256"] for item in results}
++    assert len(fw_hashes) == len(LANGUAGES), f"Expected distinct screenshots per language, got {results}"
++
++    summary = {"passed": True, "languages": results}
++    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
++    print(json.dumps(summary, indent=2), flush=True)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
