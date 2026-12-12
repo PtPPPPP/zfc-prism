@@ -48,6 +48,17 @@ def jump(site: int, target: int, length: int = 8, *, thumb: bool = True) -> byte
     return code + bytes.fromhex("00bf") * ((length - len(code)) // 2)
 
 
+def branch_jump(site: int, target: int, length: int = 8, *, thumb: bool = True) -> bytes:
+    """Build a native 4-byte Thumb-2 `b.w` branch padded with NOPs when in +/-16 MiB range."""
+    if thumb and site % 2 == 0 and target % 2 == 0 and length >= 4 and (length - 4) % 2 == 0:
+        disp = target - (site + 4)
+        if -16_777_216 <= disp <= 16_777_214:
+            code = assemble(f"b.w #{target:#x};", site, arm=False)
+            if len(code) == 4:
+                return code + bytes.fromhex("00bf") * ((length - 4) // 2)
+    return jump(site, target, length=length, thumb=thumb)
+
+
 def _keystone_assemble(source: str, address: int, *, arm: bool = False) -> bytes:
     try:
         from keystone import KS_ARCH_ARM, KS_MODE_ARM, KS_MODE_THUMB, KS_MODE_V8, Ks

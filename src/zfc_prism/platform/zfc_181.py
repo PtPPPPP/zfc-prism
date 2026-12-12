@@ -23,6 +23,17 @@ STOCK_EG_SHA256 = "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e923
 # Conservative offline ceiling until exact Z fc EG Flash Bank limit is verified via NOR/BootLoader.
 DEFAULT_MAX_CAPACITY = 0x02600000  # ~38 MiB (39,845,888 B)
 
+# Resident-loader placement. Disassembly confirms the real reset vector at 0x10020000
+# (`b #0x1002bc88`) enables the L1 page table at 0x10030000, `0x10020270` copies it to RAM
+# `0xC2A44000`, `0x10119af2(0/1)` copies `0x10000000..0x106FFFFF` to DRAM `0xCC400000..0xCCAFFFFF`,
+# and `0x10119a38` preserves all lower 20 attribute bits (`XN=0`). Thus `0x1002D900..0x10030000`
+# is 9,984 B of genuine zero linker padding right before the 16 KiB-aligned L1 page table
+# (whereas `0x106FD1AC` sits inside a section 0x106 UI alpha-mask/bitmap table).
+# Both hook branches stay well within +/-16 MiB (`0x100531BC` ~146 KiB; `0x104D047E` ~4.8 MiB).
+RESIDENT_CAVE_BASE = 0x1002D900
+RESIDENT_CAVE_END = 0x10030000
+RESIDENT_CAVE_SIZE = RESIDENT_CAVE_END - RESIDENT_CAVE_BASE  # 9,984 B
+
 SCATTER_DESCRIPTOR_OFFSET = 0x14000
 EXPECTED_SCATTER_RAM_BASE = 0xC1800000
 

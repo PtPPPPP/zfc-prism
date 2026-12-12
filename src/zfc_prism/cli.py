@@ -10,9 +10,21 @@ import shutil
 import subprocess
 import sys
 
-from .container import extract_eg_from_container
+from .container import extract_eg_from_container, rebuild_container_with_eg
+from .loader.card_loader import (
+    DEFAULT_RESIDENT_ID,
+    ZfcLoaderConfig,
+    build_card_patch,
+    install_resident_loader,
+)
+from .loader.firmware_banner import install_firmware_banner, install_minimal_cave_probe
 from .diagnostics import analyze_nor_boot
+from .loader.nor_diag import install_nor_diag
+from .loader.gyro_card import install_gyro_card
+from .plan import Plan
+from .platform.zfc_181 import RESIDENT_CAVE_BASE, RESIDENT_CAVE_END, UPDATE_FILENAME, sha256
 from .recon.probe_eg import run_recon
+from .verify.static_gate import verify_build
 from .wlcp import unpack_wlcp
 
 
@@ -92,6 +104,224 @@ def _cmd_inspect_wlcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_stock_container_and_eg(args: argparse.Namespace) -> tuple[bytes, bytes]:
+    fw_path = pathlib.Path(args.firmware)
+    if not fw_path.exists():
+        raise FileNotFoundError(f"Firmware not found: {fw_path}")
+    raw = fw_path.read_bytes()
+    tables = pathlib.Path(args.tables) if args.tables else None
+    zsamples = pathlib.Path(args.zero_samples) if args.zero_samples else None
+    eg = extract_eg_from_container(
+        raw,
+        tables_path=tables,
+        zero_samples_path=zsamples,
+        verify_stock_hash=not args.no_hash_check,
+    )
+    return raw, eg
+
+
+def _write_eg_outputs(
+    args: argparse.Namespace,
+    stock_bin: bytes,
+    out_eg: bytes,
+    *,
+    eg_filename: str,
+    gate_spans: list[str] | int,
+    extra_manifest: dict[str, object],
+) -> None:
+    """Write EG198581.BIN, raw EG module, offline container, and manifest.json."""
+    tables = pathlib.Path(args.tables) if args.tables else None
+    zsamples = pathlib.Path(args.zero_samples) if args.zero_samples else None
+    rebuilt_bin = rebuild_container_with_eg(
+        stock_bin, out_eg, tables_path=tables, zero_samples_path=zsamples
+    )
+
+    out_dir = pathlib.Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sd_update_path = out_dir / UPDATE_FILENAME
+    eg_path = out_dir / eg_filename
+    bin_path = out_dir / "Z_fc_0181.unkeyed_container.bin"
+    (out_dir / "Z_fc_0181.bin").unlink(missing_ok=True)
+    manifest_path = out_dir / "manifest.json"
+    sd_update_path.write_bytes(out_eg)
+    eg_path.write_bytes(out_eg)
+    bin_path.write_bytes(rebuilt_bin)
+
+    eg_digest = sha256(out_eg)
+    manifest: dict[str, object] = {
+        **extra_manifest,
+        "sd_update_path": str(sd_update_path),
+        "sd_update_filename": UPDATE_FILENAME,
+        "sd_update_sha256": eg_digest,
+        "sd_update_bytes": len(out_eg),
+        "flash_instructions": (
+            f"Copy ONLY {UPDATE_FILENAME} to the SD card root directory "
+            f"(A:\\{UPDATE_FILENAME}). Do NOT copy Z_fc_*.bin."
+        ),
+        "eg_path": str(eg_path),
+        "eg_sha256": eg_digest,
+        "eg_bytes": len(out_eg),
+        "container_path": str(bin_path),
+        "container_sha256": sha256(rebuilt_bin),
+        "container_bytes": len(rebuilt_bin),
+        "static_gate": {"passed": True, "disassembled_spans": gate_spans},
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(manifest, indent=2))
+
+
+def _cmd_build_resident(args: argparse.Namespace) -> int:
+    try:
+        stock_bin, stock_eg = _load_stock_container_and_eg(args)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    cfg = ZfcLoaderConfig()
+    cfg.require_flash_ready()
+    if args.placement == "cave":
+        plan = Plan(
+            stock_eg,
+            tail_base=RESIDENT_CAVE_BASE,
+            cave_end=RESIDENT_CAVE_END,
+            strict=not args.no_hash_check,
+        )
+    else:
+        plan = Plan(stock_eg, strict=not args.no_hash_check)
+    loader_syms = install_resident_loader(
+        plan, cfg, telemetry_banner=bool(args.telemetry_banner)
+    )
+    loader_eg, report = plan.finish()
+    gate = verify_build(loader_eg, report)
+    if not gate.passed:
+        print(f"Static gate failed: {gate.errors}", file=sys.stderr)
+        return 1
+
+    _write_eg_outputs(
+        args,
+        stock_bin,
+        loader_eg,
+        eg_filename="eg1985_018100_loader.bi",
+        gate_spans=gate.disassembled_spans,
+        extra_manifest={
+            "qemu_verified": cfg.qemu_verified,
+            "placement": args.placement,
+            "telemetry_banner": bool(args.telemetry_banner),
+            "loader_symbols": {k: hex(v) for k, v in loader_syms.items()},
+        },
+    )
+    return 0
+
+
+def _cmd_build_diag_card(args: argparse.Namespace) -> int:
+    try:
+        _, stock_eg = _load_stock_container_and_eg(args)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    features = [install_nor_diag]
+    if not args.no_banner:
+        features.insert(0, lambda p: install_firmware_banner(p, label="WL", value="DIAG"))
+
+    blob, patch = build_card_patch(
+        stock_eg,
+        resident_id=DEFAULT_RESIDENT_ID,
+        features=features,
+        strict=not args.no_hash_check,
+    )
+    unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
+
+    out_path = pathlib.Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(blob)
+    summary = {
+        "out": str(out_path),
+        "bytes": len(blob),
+        "sha256": sha256(blob),
+        "resident_id": hex(patch.resident_id),
+        "relocs_count": len(patch.relocs),
+        "edits_count": len(patch.edits),
+        "init_offsets": [hex(x) for x in patch.init],
+    }
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _cmd_build_gyro_card(args: argparse.Namespace) -> int:
+    try:
+        _, stock_eg = _load_stock_container_and_eg(args)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    sample_count = int(args.samples)
+    features = [lambda p: install_gyro_card(p, sample_count=sample_count, clocked=args.clocked)]
+    if not args.no_banner:
+        features.insert(0, lambda p: install_firmware_banner(p, label="WL", value="GYRO"))
+
+    blob, patch = build_card_patch(
+        stock_eg,
+        resident_id=DEFAULT_RESIDENT_ID,
+        features=features,
+        strict=not args.no_hash_check,
+    )
+    unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
+
+    out_path = pathlib.Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(blob)
+    summary = {
+        "out": str(out_path),
+        "bytes": len(blob),
+        "sha256": sha256(blob),
+        "resident_id": hex(patch.resident_id),
+        "sample_count": sample_count,
+        "record_size": 20 if args.clocked else 16,
+        "relocs_count": len(patch.relocs),
+        "edits_count": len(patch.edits),
+        "init_offsets": [hex(x) for x in patch.init],
+    }
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _cmd_build_probe(args: argparse.Namespace) -> int:
+    try:
+        stock_bin, stock_eg = _load_stock_container_and_eg(args)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    plan = Plan(
+        stock_eg,
+        tail_base=RESIDENT_CAVE_BASE,
+        cave_end=RESIDENT_CAVE_END,
+        strict=not args.no_hash_check,
+    )
+    probe_syms = install_minimal_cave_probe(plan, marker_char=args.marker)
+    probe_eg, report = plan.finish()
+    gate = verify_build(probe_eg, report)
+    if not gate.passed:
+        print(f"Static gate failed: {gate.errors}", file=sys.stderr)
+        return 1
+
+    _write_eg_outputs(
+        args,
+        stock_bin,
+        probe_eg,
+        eg_filename="eg1985_018100_probe.bi",
+        gate_spans=gate.disassembled_spans,
+        extra_manifest={
+            "placement": "cave",
+            "marker_addr": hex(probe_syms["marker_addr"]),
+            "marker_char": args.marker,
+            "hook_addr": hex(probe_syms["hook_addr"]),
+            "hook_size": probe_syms["hook_size"],
+        },
+    )
+    return 0
+
+
 def _cmd_analyze_nor(args: argparse.Namespace) -> int:
     try:
         nor = pathlib.Path(args.nor).read_bytes()
@@ -120,8 +350,72 @@ def main(argv: list[str] | None = None) -> int:
     p_rec.set_defaults(func=_cmd_recon)
 
     p_wl = sub.add_parser("inspect-wlcp", help="Validate and inspect a WLCP v2 card patch file")
-    p_wl.add_argument("file", help="Path to WL.PATCH")
+    p_wl.add_argument("file", help="Path to WL.PAT")
     p_wl.set_defaults(func=_cmd_inspect_wlcp)
+
+    p_res = sub.add_parser("build-resident", help="Build flashable WLCP v2 resident loader EG and Nikon container")
+    p_res.add_argument("--firmware", required=True, help="Path to official Z_fc_0181.bin")
+    p_res.add_argument("--tables", help="Optional path to XOR tables JSON")
+    p_res.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
+    p_res.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
+    p_res.add_argument(
+        "--placement",
+        choices=("cave", "append"),
+        default="cave",
+        help="Where to place resident loader code/data: 7 MiB DRAM zero cave (default) or NOR tail append",
+    )
+    p_res.add_argument(
+        "--telemetry-banner",
+        action="store_true",
+        help="Embed live InitTask/SD/WLCP telemetry rows on Setup -> Firmware version page",
+    )
+    p_res.add_argument("--out-dir", required=True, help="Output directory for loader EG, container, and manifest")
+    p_res.set_defaults(func=_cmd_build_resident)
+
+    p_diag = sub.add_parser("build-diag-card", help="Build read-only Step 3 NOR boot dump + IMU diagnostic WL.PAT")
+    p_diag.add_argument("--firmware", required=True, help="Path to official Z_fc_0181.bin")
+    p_diag.add_argument("--tables", help="Optional path to XOR tables JSON")
+    p_diag.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
+    p_diag.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
+    p_diag.add_argument(
+        "--no-banner",
+        action="store_true",
+        help="Omit [WL] DIAG banner edit (use with --telemetry-banner resident firmware)",
+    )
+    p_diag.add_argument("--out", required=True, help="Output WL.PAT file path (e.g. outputs/card/ZFC/WL.PAT)")
+    p_diag.set_defaults(func=_cmd_build_diag_card)
+
+    p_gyro = sub.add_parser(
+        "build-gyro-card",
+        help="Build Phase 3B QEMU startup 6-axis ICM-42605 sampler WL.PAT (A:\\ZFC\\GYRO.BIN)",
+    )
+    p_gyro.add_argument("--firmware", required=True, help="Path to official Z_fc_0181.bin")
+    p_gyro.add_argument("--tables", help="Optional path to XOR tables JSON")
+    p_gyro.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
+    p_gyro.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
+    p_gyro.add_argument("--samples", default="8", help="Number of indexed samples to capture (default: 8)")
+    p_gyro.add_argument("--clocked", action="store_true",
+                        help="Write GYRO.TS6 with a 64-bit counter reading before each I2C read")
+    banner = p_gyro.add_mutually_exclusive_group()
+    banner.add_argument("--no-banner", dest="no_banner", action="store_true",
+                        help="Use the resident telemetry banner (default for the archived resident)")
+    banner.add_argument("--banner", dest="no_banner", action="store_false",
+                        help="Add a card banner for a resident without a telemetry banner")
+    p_gyro.set_defaults(no_banner=True)
+    p_gyro.add_argument("--out", required=True, help="Output WL.PAT file path (e.g. outputs/card/ZFC/WL.PAT)")
+    p_gyro.set_defaults(func=_cmd_build_gyro_card)
+
+    p_probe = sub.add_parser(
+        "build-probe",
+        help="Build minimal 2-in-1 hardware diagnostic probe ('C'->'Z' + pure cave passthrough)",
+    )
+    p_probe.add_argument("--firmware", required=True, help="Path to official Z_fc_0181.bin")
+    p_probe.add_argument("--tables", help="Optional path to XOR tables JSON")
+    p_probe.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
+    p_probe.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
+    p_probe.add_argument("--marker", default="Z", help="Single ASCII replacement for 'C' label (default: Z)")
+    p_probe.add_argument("--out-dir", required=True, help="Output directory for probe EG, container, and manifest")
+    p_probe.set_defaults(func=_cmd_build_probe)
 
     p_an = sub.add_parser("analyze-nor", help="Analyze dumped 128 KiB NORBOOT.BIN (and optional DIAG.TXT)")
     p_an.add_argument("--nor", required=True, help="Path to NORBOOT.BIN (131072 bytes)")

@@ -19,3 +19,9 @@ python3 tests/verify_firmware_update_qemu.py
 ```
 
 最后一项检查英语、简体中文、繁体中文的固件版本页面，输出截图和结果到 `.local/verify-firmware-update/`。
+
+当前补丁还包含可选的 ICM-42605 三轴角速度及六轴同步寄存器读取模型。传感器输入格式、客体读回与同帧双 LUT 验证见 [B/C 实施记录](../../docs/PHASE3-MEDIA.md#icm-42605-客体读取与同帧双-lut2026-12-11)。
+
+补丁包含三语 gyro 卡冷启动回归及共用的 FAT32/菜单测试工具。先在主项目生成对应卡包和准备归档常驻输入，再运行 [逐步复跑命令](../../docs/PHASE3-MEDIA.md#计时回读与-gyroflow-主机链路2026-12-11-2136-cst)。
+
+本次归档还包含原有的探针、只读 NOR 诊断和遥测回归（`tests/verify_probe_qemu.py`、`tests/verify_nor_diag_qemu.py`、`tests/verify_telemetry_qemu.py`）。完整补丁已与本地 17 个 QEMU 源文件逐字节核对。

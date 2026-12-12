@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from zfc_prism.assembly import assemble, constant, disassemble, invoke, jump
+from zfc_prism.assembly import assemble, branch_jump, constant, disassemble, invoke, jump
 from zfc_prism.plan import Plan
 from zfc_prism.platform.zfc_181 import BASE, crc16_ccitt
 from zfc_prism.verify.static_gate import verify_build
@@ -67,3 +67,16 @@ def test_plan_and_capstone_static_gate() -> None:
     bad[-2:] = crc16_ccitt(bytes(bad[:-2])).to_bytes(2, "big")
     gate_bad = verify_build(bytes(bad), report)
     assert not gate_bad.passed
+
+
+def test_branch_jump_uses_bw_in_range_and_falls_back_far() -> None:
+    # Unaligned halfword site 0x104D047E -> 0x1002E600 (-4.85 MiB) uses 4-byte Thumb-2 b.w + NOPs
+    near_bytes = branch_jump(0x104D047E, 0x1002E600, length=10, thumb=True)
+    assert len(near_bytes) == 10
+    insns = disassemble(near_bytes, 0x104D047E, thumb=True)
+    assert insns[0].mnemonic == "b.w" and insns[0].size == 4
+    assert all(ins.mnemonic == "nop" for ins in insns[1:])
+
+    # Far target > 16 MiB away falls back to literal-pool ldr.w pc trampoline
+    far_bytes = branch_jump(0x104D047E, 0x1218710C, length=10, thumb=True)
+    assert far_bytes == jump(0x104D047E, 0x1218710C, length=10, thumb=True)

@@ -14,6 +14,7 @@ class Plan:
         source: bytes,
         *,
         tail_base: int | None = None,
+        cave_end: int | None = None,
         card: bool = False,
         resident: dict[str, int] | None = None,
         strict: bool = True,
@@ -24,6 +25,9 @@ class Plan:
         self.tail_base = self.stock_end if tail_base is None else tail_base
         if self.tail_base % 4 != 0:
             raise ValueError("Tail base must be 4-byte aligned")
+        if cave_end is not None and cave_end <= self.tail_base:
+            raise ValueError("cave_end must be greater than tail_base")
+        self.cave_end = cave_end
         self.card = card
         self.resident: dict[str, int] = dict(resident or {})
         self.tail = bytearray()
@@ -40,8 +44,13 @@ class Plan:
     def alloc(self, data: bytes, *, is_code: bool = False, thumb: bool = True, name: str = "") -> int:
         addr = self.address
         raw = bytes(data)
+        pad = (-len(raw)) % 4
+        if self.cave_end is not None and addr + len(raw) + pad > self.cave_end:
+            raise ValueError(
+                f"Allocation '{name or hex(addr)}' ({len(raw) + pad} B) exceeds cave_end {self.cave_end:#x}"
+            )
         self.tail.extend(raw)
-        self.tail.extend(bytes((-len(raw)) % 4))
+        self.tail.extend(bytes(pad))
         if is_code and raw:
             self.code_spans.append((addr, len(raw), thumb, name or f"code@{addr:#x}"))
         return addr
@@ -99,13 +108,42 @@ class Plan:
         return self.alloc(bytes(data))
 
     def finish(self, *, capacity: int = DEFAULT_MAX_CAPACITY, expected_output_sha256: str | None = None) -> tuple[bytes, dict]:
-        if self.tail_base != self.stock_end:
+        if self.tail_base == self.stock_end:
+            all_edits = list(self.edits)
+            append = bytes(self.tail)
+        elif (
+            not self.card
+            and self.image.base <= self.tail_base
+            and self.tail_base + len(self.tail) <= self.stock_end
+        ):
+            if not self.tail:
+                raise ValueError("In-image code cave placement requires non-empty payload")
+            if self.cave_end is not None and self.tail_base + len(self.tail) > self.cave_end:
+                raise ValueError(
+                    f"Cave payload end {self.tail_base + len(self.tail):#x} exceeds cave_end {self.cave_end:#x}"
+                )
+            stock_slice = self.image.read(self.tail_base, len(self.tail))
+            if stock_slice != b"\x00" * len(self.tail):
+                raise ValueError(
+                    f"Code cave {self.tail_base:#x}..{self.tail_base + len(self.tail):#x} is not all zero in stock EG"
+                )
+            all_edits = list(self.edits) + [
+                Edit(
+                    offset=self.tail_base - self.image.base,
+                    expected=stock_slice,
+                    replacement=bytes(self.tail),
+                    name="resident_code_cave",
+                    is_code=False,
+                )
+            ]
+            append = b""
+        else:
             raise ValueError("Relocated tail cannot be written directly into EG image")
         expected_in = STOCK_EG_SHA256 if self.image.strict else None
         output, report = apply_patch(
             self.source,
-            self.edits,
-            bytes(self.tail),
+            all_edits,
+            append,
             expected_sha256=expected_in,
             base=self.image.base,
             capacity=capacity,

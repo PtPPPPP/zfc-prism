@@ -4,7 +4,7 @@ import struct
 import pytest
 
 from zfc_prism.cli import main
-from zfc_prism.diagnostics import NOR_BOOT_SIZE
+from zfc_prism.diagnostics import NOR_BOOT_BASE, NOR_BOOT_SIZE, analyze_nor_boot, inspect_vector_header
 
 
 @pytest.fixture
@@ -58,3 +58,46 @@ def test_analyze_rejects_short_dump(capture, capsys):
     nor.write_bytes(bytes(16))
     assert main(["analyze-nor", "--nor", str(nor)]) == 2
     assert "16" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fill", [0, 255])
+def test_blank_nor_has_no_boot_evidence(fill):
+    report = analyze_nor_boot(bytes([fill]) * NOR_BOOT_SIZE)
+    assert report["is_blank"]
+    assert not report["has_dsc_bootloader_banner"]
+    assert not report["has_gpio_0428201c"]
+    assert report["sapp_marker_vas"] == []
+
+
+def test_boot_banner_is_distinct_from_incidental_markers():
+    dump = bytearray(NOR_BOOT_SIZE)
+    dump[40:44] = b"SAPP"
+    struct.pack_into("<I", dump, 64, 0x0428201c)
+    report = analyze_nor_boot(dump)
+    assert report["sapp_marker_vas"] == [hex(NOR_BOOT_BASE + 40)]
+    assert report["has_gpio_0428201c"]
+    assert not report["has_dsc_bootloader_banner"]
+    banner = b"*** DSC BootLoader <Ver."
+    dump[80:80 + len(banner)] = banner
+    assert analyze_nor_boot(dump)["has_dsc_bootloader_banner"]
+
+
+@pytest.mark.parametrize(("endian", "last", "matches", "in_bounds"), [
+    ("<", 60, True, True),
+    ("<", 61, True, False),
+    ("<", 64, True, False),
+    (">", 60, False, None),
+])
+def test_vector_header_synthetic(endian, last, matches, in_bounds):
+    # A 64-byte fixture with the last complete instruction starting at 60.
+    fixture = struct.pack(endian + "16I", *([0xe59ff018] * 7), 0xe25ef004,
+                          *([60] * 6), last, 0)
+    header = inspect_vector_header(fixture)
+    assert header["matches_layout"] is matches
+    assert header.get("aligned_in_dump") is in_bounds
+    assert header["target_offsets"] == ([hex(60)] * 6 + [hex(last)] if matches else [])
+
+
+def test_vector_header_rejects_truncated_literal_table():
+    with pytest.raises(ValueError, match="Truncated"):
+        inspect_vector_header(bytes(59))

@@ -79,10 +79,10 @@ def _probe_imu_region(img: StockImage) -> dict:
         for i in disassemble(img.read(0x10219BC0, 0x14), 0x10219BC0, thumb=True)
     ]
 
-    # Disassemble dual-branch I2C addr & reg selection in 0x10219140..0x1021916A
+    # Include the read length and I2C submission so the sampled channels can be identified.
     branch_disasm = [
         f"{i.address:#x}: {i.mnemonic} {i.op_str}"
-        for i in disassemble(img.read(0x10219140, 0x2A), 0x10219140, thumb=True)
+        for i in disassemble(img.read(0x10219140, 0x42), 0x10219140, thumb=True)
     ]
 
     getter_disasm = [
@@ -169,6 +169,7 @@ def _probe_wlcp_symbols(img: StockImage) -> dict:
         "smp_registry_literal": img.words(0x10051BA8, 1)[0] == cfg.smp_registry,
         "smp_ipi_handler_literal": img.words(0x10051BD8, 1)[0] == cfg.ipi_handler,
         "smp_ipi_table_literal": img.words(0x10051BDC, 1)[0] == (cfg.ipi_slot - 4),  # type: ignore[operator]
+        "cpu_count_literal": img.words(0x10037D90, 1)[0] == cfg.cpu_count,
         "page0_all_zero_44b": all(w == 0 for w in img.words(cfg.page0_record, 11)),  # type: ignore[arg-type]
         "page394_setup_entry": img.words(0xC183A9B0, 1)[0] == 0x018A0002,
         "fw_banner_site": img.read(fb.site, len(fb.expected_site_bytes)) == fb.expected_site_bytes,

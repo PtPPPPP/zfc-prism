@@ -11,6 +11,24 @@ NOR_BOOT_BASE = 0x10000000
 NOR_BOOT_SIZE = 0x20000
 
 
+def inspect_vector_header(data: bytes) -> dict:
+    """Check the little-endian exception vector layout observed in the C 1.81 dump."""
+    # Seven ARM literal loads point to adjacent words at offsets 0x20..0x38.
+    # The last vector returns directly. No load address is assumed for the ROM.
+    if len(data) < 0x3c:
+        raise ValueError("Truncated NOR vector header")
+    words = struct.unpack_from("<8I", data)
+    if words != (0xe59ff018,) * 7 + (0xe25ef004,):
+        return {"matches_layout": False, "target_offsets": []}
+    targets = struct.unpack_from("<7I", data, 0x20)
+    return {
+        "matches_layout": True,
+        "target_offsets": [hex(target) for target in targets],
+        "aligned_in_dump": all(target % 4 == 0 and target + 4 <= len(data)
+                               for target in targets),
+    }
+
+
 def parse_diag_text(diag_text: str) -> dict[str, int]:
     """Parse KEY=HEX lines emitted by DIAG.TXT into integer values."""
     out: dict[str, int] = {}
@@ -70,6 +88,10 @@ def analyze_nor_boot(nor_bytes: bytes, diag_text: str | None = None) -> dict:
         "crc32": hex(zlib.crc32(nor_bytes) & 0xFFFFFFFF),
         "is_blank": is_all_ff or is_all_zero,
         "vectors": vectors,
+        "vector_header": inspect_vector_header(nor_bytes),
+        "has_dsc_bootloader_banner": any(
+            item["text"].startswith("*** DSC BootLoader <Ver.") for item in strings
+        ),
         "sapp_marker_vas": sapp_hits,
         "gpio_mmio_literals": gpio_literals[:64],
         "has_gpio_0428201c": any(int(item["mmio"], 16) == 0x0428201C for item in gpio_literals),

@@ -1,5 +1,13 @@
 # `zfc-prism` 开发交接文档（面向原生 Ubuntu 接续开发）
 
+## 当前接续点（2026-12-11 22:33 CST）
+
+按机主要求转入照片 LUT（M2）。录像 M1.1 保留未验项。机主目前无需重录或换卡。
+
+- **录像输入与回放**。Z fc C 1.81 原片 ZFC_7900.MP4 为 336 帧，时长 11.2112 秒。原厂封装器单包提交和每 8 包批量提交均记录 336 次样本表更新；容量拒绝时零次。[逐样本记录](outputs/phase3/movie-observer/87710b19dd0c10fa6773a4803788e584ca1cced3184d449bdbf6b207e7a25a72/sample-replay.json)
+- **录像离线验证边界**。QEMU 台架延迟一个样本后，第 169、170 帧分别记录零次、两次。完整原厂系统挂载虚拟卡，两次服务命令间隔 12.053301 客体秒，样本提交为零，卡内容前后相同。尚缺从 REC 到关闭文件的独立事件记录。命令及输入说明见[录像验证](docs/PHASE3-MEDIA.md#336-帧原片的样本回调验证2026-12-11-2208-cst)，本地保留了[窗口报告](../zfc-qemu/.local/movie-callbacks-t4s8oev5/summary.json)和[整机报告](../zfc-qemu/.local/movie-service-7bsxu6xa/summary.json)。
+- **照片 LUT**。16,248 B 实验模块在虚拟卡中读取 17³ 色表。QEMU 用原厂参数函数配置 8×4 合成双平面，显式调用模块后恒等表改变 0 字节，非线性表改变 64 个分量字节，最大误差 1。模块没有注册到快门或 JPEG 回调。完整原厂系统在 JPEG 设备的第一笔配置写入即报告未建模，无法取得编码结果。M2.1/.2/.3 仍开放，默认卡目录仍是既有陀螺仪模块。[复跑与阻塞证据](docs/PHASE3-MEDIA.md#照片-lut-虚拟卡与-jpeg-设备边界) · [同版卡包的定向测试](outputs/phase3/photo-lut/integration-check.xml)
+
 > **目标机型**：Nikon Z fc（固件 **C 1.81** / EXPEED 6）  
 > **最终产品目标**：① 松下/索尼风格机内 3D LUT 直出与 MIPU 实时预览（`photo-lut` / `.YF4`）；② 解锁机身硬件能力（4K/1080p 码率、录制时长、对焦与取景 HUD，及在确认硬件支持前提下的 Gyroflow IMU 嵌入）；③ 全流程基于 **`WLCP` v2 常驻 Loader + SD 卡动态加载（拔卡回退原厂）** 与 **无真机三层验证闭环**。
 
@@ -94,15 +102,107 @@ pytest -v
 - **绝对禁止提交到 GitHub**：`inputs/*.bin` / `*.BIN` / `*.bi`、任何提取出的固件片段/字库原始表、或未经验证的可刷镜像。
 - 本仓库所有自研代码仅使用纯源码 + 纯整数偏移指纹，遵循仓库 `LICENSE`（MIT）与各模块注释标明的开源声明。
 
+---
+
+## 五、Ubuntu 接续进度快照（当前交接点）
+
+1. **第 1 步（`zfc-qemu` 移植 + 运行时地址核验 + 三语言原版 `C 1.81` 回归）— 已完成并通过**：
+   - `zfc-qemu` 仓库位于 `/home/ptp/Projects/ZFC/zfc-qemu`（QEMU 10.2.4 已编译至 `.build/build/qemu-system-arm`；调用 `tools/build.py` 时需把 `/home/ptp/Projects/ZFC/zfc-prism-main/.venv/bin` 加入 `PATH` 以提供 `ninja`）。原版 EG 已提取至 `.local/firmware/eg1985_018100.bi`（`35021690` 字节，SHA-256 `cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3`）。
+   - 已解决 Z fc 启动拨盘阻塞 `0x2c`：进入菜单前先调用原生 `0x103573A2()` 再调用 `0x102328B6(0xC1832320, 1)`，已写入 `zfc-qemu/tools/display_session.py` 与 `tools/gui.py`。
+   - 实测核定的运行时 RAM 地址与交互常量：
+     - `CPU_COUNT = 0xC18EBAFC`（开机实测为 `2`，`TKerPrNum @ 0x10037D90`；旧候选 `0xC18EBB38` 实为 `GICC_BASE = 0x2C002000`，已同步修正 `src/zfc_prism/loader/card_loader.py`、`src/zfc_prism/recon/probe_eg.py` 与 `docs/ZFC-C181-ADDRESS-MAP.md`）。
+     - `SMP_REGISTRY = 0xC2A2EC10`（`+0x00=1`、`+0x04=1`、`ipi_slot=0xC2A126D8`、`+0x14=0x3`）。
+     - `PAGE0_RECORD = 0xC18365F8` / `CELL = 0xC1836604`（开机、菜单及固件版本页全程为 `0`）。
+     - 语言属性 `0x1400`（`0x1044ACB0()` 同步）：`en=4`、`zh_hans=26`、`zh_hant=27`；按键事件（`0x103C6360`）：`up=0x253`、`down=0x254`、`left=0x255`、`right/enter=0x256`；从初始 `MY MENU` 到「设定 → 固件版本」按键序列为 `[0x255, 0x253, 0x253, 0x256, 0x253, 0x256]`。
+   - `/home/ptp/Projects/ZFC/zfc-qemu/tests/verify_firmware_update_qemu.py` 与 `tests/verify.py` 均已通过，三语言原版 `C 1.81` 截图已目视核验（位于 `.local/verify-firmware-update/`）。
+
+2. **第 2 步（`WLCP` v2 卡加载器 + `firmware_banner` 三层离线验证）— 已全部通过（三层闭环 100% 完成）**：
+   - `src/zfc_prism/loader/card_loader.py` 与 `src/zfc_prism/loader/firmware_banner.py` 已补全纯 Keystone Thumb-2/ARM 源码（含 `INITTASK_SLEEP_SITE = 0x100531BC` 1 Hz 主循环入口、`SD_MOUNT_FLAG = 0xC180FFE4`、`ipi_call(peer_park, peer_flag, 0, 0)` + `ipi_wait_done`、`SET_TEXT` ASCII 横幅 `WL PRISM`）；**`ZfcLoaderConfig.qemu_verified` 已经用户确认置为 `True`**。
+   - **重要实证修正（2 项真实硬件/仿真陷阱）**：
+     1. **EXPEED 6 原生 FAT32 严格 8.3 文件名约束**：实机 QEMU 探测证实 `0x102c63d4`（`fs_open`）不支持 LFN 长文件名（打开 `A:\ZFC\WL.PATCH` 会返回 `0x80001001`、`fs_open` 报 `0x04370089`），因此已将 `PATCH_PATH` 统一改为严格 8.3 格式 **`A:\ZFC\WL.PAT`**；
+     2. **QEMU 10.2.4 `ACMD22` 大端序修复**：`hw/sd/sd.c` 原版 `sd_acmd_SEND_NUM_WR_BLOCKS` 以主机小端返回 `&sd->blk_written`（`01 00 00 00`），导致尼康写校验重试 3 次后返回 `0xfffffccd`；已在 `zfc-qemu/qemu/prepare_source.py` 中用 `stl_be_p` 修复为标准 SD 大端序并重建通过 `tests/verify.py`。
+   - **三层验证结果**：
+     - Layer 1（Capstone 静态门禁）+ Layer 2（Unicorn 单元测试）：`cd /home/ptp/Projects/ZFC/zfc-prism-main && .venv/bin/pytest -v` → **`21 passed`**；
+     - Layer 3（`zfc-qemu` 实机 `WLCP` 冷启动全自动加载 + `WL.LOG` + 三语种横幅）：`cd /home/ptp/Projects/ZFC/zfc-qemu && /home/ptp/Projects/ZFC/zfc-prism-main/.venv/bin/python tests/verify_wlcp_qemu.py` → **`exit 0`（`"passed": true`）**，英文/简中/繁中三语均实证 `wait_for_autonomous_load` 无手动干预自动完成、`CELL == 1`、`alloc_base == 0xc2ba0000`、`ZFC/WL.LOG == b"S=01\r\n"`、`unmodeled == 0`、`copy_reject == 0`，三张实机渲染截图（`en/zh_hans/zh_hant-wlcp-fw-version.png`）均目视确认 `[C] 1.81` 与 `[WL] PRISM` 对齐清晰、无重叠。
+
+3. **第 3 步（只读 NOR 引导区转储 + `[0xC1807DDC]` IMU 批次诊断）— 离线构建与三层验证已完成，待真机采集 `NORBOOT.BIN` / `DIAG.TXT`**：
+   - 新增只读卡模块 `src/zfc_prism/loader/nor_diag.py`（硬编码只读范围 `0x10000000..0x1001FFFF` 128 KiB，零 NOR 擦写操作）、容器重打包助手 `rebuild_container_with_eg`（`src/zfc_prism/container.py`）与 CLI 命令 `build-resident` / `build-diag-card` / `analyze-nor`（`src/zfc_prism/cli.py`）。
+   - **真机实测定位并修复的 2 项关键根因**：
+     1. 原先挂在 IMU 轮询点 `0x10219840` 且无 SD 挂载门控，真机 `ZFC/` 未写入 `WL.LOG`；已改挂到全机型无条件运行的 **`InitTask` 1 Hz 主循环 `0x100531BC`**，并绑定 **`SD_MOUNT_FLAG = 0xC180FFE4` != 0**（实机 QEMU 核实未挂载为 `0`、挂载 FAT32 为 `3`），且严格保持 8 字节栈对齐；
+     2. `fd_write`（`0x102C647A`）会以 `0x80005013` 拒绝非 DRAM 源地址 `0x10000000`，且 `pool_alloc`（`0x1020DA74`）需传双参 `(size, pool_id=0)`；现已通过 `pool_alloc(0x1000, 0)` 分配 4 KiB DRAM 中转缓冲逐块 `memcpy_arm` 后写入 `A:\ZFC\NORBOOT.BIN` 并 `pool_free` 释放。
+   - **三层验证结果**：
+     - Layer 1 + Layer 2：`pytest -v` → **`21 passed`**（含 `test_unicorn_inittask_stub_waits_for_sd_mount_then_loads`、`test_unicorn_nor_diag_module_dumps_boot_and_imu` 与 `test_rebuild_container_roundtrip_and_cli_builds`）；
+     - Layer 3：`zfc-qemu/tests/verify_nor_diag_qemu.py` → **`exit 0`（`"passed": true`）**，实测未插/未挂载前 `ticks == 0` 静默等待，挂载后自动触发生成 `131072` 字节 `ZFC/NORBOOT.BIN`、`ZFC/DIAG.TXT`（`IMU=00`, `IMU_WORD=00770000`, `CPU=00000002`, `DUMP=00020000`）、`ZFC/WL.LOG`（`S=01`），零 `Z30_LAB_UNMODELED`/`Z30_COPY_REJECT`，且截图 `.local/verify-nor-diag/fw-version-diag.png` 已目视确认显示 `[C] 1.81` + `[WL] DIAG`。
+   - **已就绪的本地产物**（`outputs/` 已在 `.gitignore` 中忽略，禁止入库）：
+     - 常驻 Loader 容器：`outputs/resident/Z_fc_0181.bin`（`35,582,402` B，SHA-256 `e7e9bdb83907aafe033d1e2d21bb832d642a788697e340ae2733c87e732affde`）；
+     - 只读诊断卡补丁：`outputs/card/ZFC/WL.PAT`（`1,004` B，SHA-256 `945d4accbd7c0c95626fb25a7613713e5aaf2cb24f7120198f32defeac6332c4`）。
+   - 拿到实体相机转储的 `NORBOOT.BIN` 与 `DIAG.TXT` 后，执行 `.venv/bin/python -m zfc_prism analyze-nor --nor NORBOOT.BIN --diag DIAG.TXT` 即可核对转储与日志、列出静态标记并识别 IMU 配置，再进入第 4 步（`photo-lut` + 硬件能力解锁）。
+
+4. **第 4 步（`photo-lut` + 硬件能力解锁）**：待拿到实体机 `NORBOOT.BIN` / `DIAG.TXT` 后接续开始。
+
+---
 
 ## 2026-12-11 诊断回传核对
 
-工作区已出现 `outputs/diag/NORBOOT.BIN`、`DIAG.TXT` 和 `WL.LOG`。用 `analyze-nor` 复核的转储长 131,072 字节，非全零、非全 FF，SHA-256 为 `4d560f9be5cd2ab4b9a2d2a61849fa18ac2a41edd6a7edc274177788e50d31d4`。日志记录的写入长度和两个起始字与该转储一致。`IMU=01` 与 `IMU_WORD=00770001` 的低字节一致，`CPU=00000002`，`WL.LOG` 记录 `S=01`。这组数据与项目 QEMU 的空白 NOR、`IMU=00` 样例不同。采集设备及过程仍待确认。IMU 选择值对应项目中的六轴配置，实际陀螺仪采样仍待验证。
+用户已确认 `outputs/diag/` 中的三个文件来自真机。原始转储长 131,072 字节，SHA-256 为 `4d560f9be5cd2ab4b9a2d2a61849fa18ac2a41edd6a7edc274177788e50d31d4`，CRC32 为 `F321EA12`。本地完整报告见 `outputs/diag/analysis.json`。
+
+- **引导区**。转储非空白，日志的 `DUMP=00020000` 等于文件长度，`BL0` 和 `BL1` 都等于文件开头对应的小端字 `E59FF018`。向量表形态和明确的 `DSC BootLoader` 横幅支持认定为引导区镜像。报告检出一处 `SAPP` 标记，属于恢复相关静态证据。实际恢复入口、映像校验行为和成功恢复均未经真机验证。
+- **IMU 批次**。`IMU=01` 与 `IMU_WORD=00770001` 的低字节相符。按 C 1.81 驱动的选择逻辑，这台机身使用 ICM-42605 六轴配置。该日志记录的是机型内的硬件变体，未记录芯片生产批号或器件身份寄存器读数。`CPU=00000002`，`WL.LOG` 记录 `S=01`。
+- **陀螺仪数据**。在散列校验通过的 C 1.81 原厂 EG 中，`ACCEL_READ` 在选择值为 1 时向 I²C 设备 `0x68` 请求从寄存器 `0x1F` 开始的 6 字节，覆盖加速度 X/Y/Z。角速度 X/Y/Z 从 `0x25` 开始，超出这次读取。后续采集验收需要带时间戳的三轴角速度序列，含静止段及沿已知轴转动的片段，以核对时间间隔、轴向与符号。当前回传文件只提供配置和引导区快照。[TDK ICM-42605 寄存器表，第 13.1 节](https://invensense.tdk.com/wp-content/uploads/2022/09/DS-000292-ICM-42605-v1.7.pdf#page=57)
 
 在本项目根目录执行以下命令即可复核，原始转储和日志仅保存在本地。
 
 ```sh
-python -m zfc_prism analyze-nor --nor outputs/diag/NORBOOT.BIN --diag outputs/diag/DIAG.TXT
+.venv/bin/python -m zfc_prism analyze-nor --nor outputs/diag/NORBOOT.BIN --diag outputs/diag/DIAG.TXT
+.venv/bin/python -m pytest -q tests/test_diag_capture.py tests/test_recon_zfc.py
 ```
 
+本次解析退出码为 0。上述回归使用本地 C 1.81 原厂固件，11 项全部通过，覆盖诊断文件一致性和原厂 IMU 读取范围。
+
 原厂 QEMU 菜单回归已复测，英语、简体中文、繁体中文均显示 C 1.81，三份设备日志的未建模访问与复制拒绝计数均为 0。移植补丁与基线见 `integrations/zfc-qemu/README.md`。
+
+
+## 2026-12-11 Phase 3 B/C 接续点
+
+选定 Gyroflow 元数据嵌入与 3D LUT。只读解析、原厂固件核对和 ARM 核心测试 16 项通过，主机媒体格式测试 3 项通过。原厂冷启动三语页面已目视复核，各语言 `unmodeled=0`、`copy_reject=0`。专用卡模块尚未完成。本轮没有生成可供真机使用的新 `WL.PAT`。复跑命令、输出与下一步验收见 [B/C 实施记录](docs/PHASE3-MEDIA.md) 和 [恢复证据表](docs/SAPP-RECOVERY-PLAN.md)。
+
+2026-12-11 已补齐可选 ICM-42605 I²C 模型。独立 ARM 客体读回四组角速度计数，并对同一帧实际执行恒等与测试 LUT，3,059/3,072 个像素改变，逐像素参考误差为零。详见 [客体回归与复跑命令](docs/PHASE3-MEDIA.md#icm-42605-客体读取与同帧双-lut2026-12-11)。B/C 专用卡包及其三层验收仍待完成。旧卡包指纹、验收所需观测及真机原始素材清单见 [卡包与采集交接](docs/PHASE3-MEDIA.md#卡包核对与真机素材交接2026-12-11)。
+
+## 2026-12-11 · M0 只读核验与六轴仿真
+
+真机恢复能力未验证。NOR 向量头的小端解析通过合成边界测试，EX 的三个电源管理标记已定位。文件名规则、恢复尾部和 GPIO 至按键的对应仍属“只读范围已达上限 / 待补充”。地址与适用边界见恢复规划和地址表。
+
+ICM-42605 模型已用独立 ARM 客体完成六轴连续/分段读取、四条输入逐项核对和末条保持。原有三轴输入通过兼容性检查。64×48 合成帧的恒等 LUT 改变 0 个像素，测试 LUT 改变 3059 个，两组参考误差均为零。原厂显示三语各自 unmodeled=0、copy_reject=0。该客体走仿真总线，未经过 SD 卡或原厂录像链路。
+
+复跑命令、媒体与采集清单见 [Phase 3 媒体记录](docs/PHASE3-MEDIA.md)。只读和媒体等测试共 37 项通过，另有 12 项 Loader 用例未运行。当前门禁和哈希见 [Progress Log](../GOAL.md#progress-log)。实机常驻 Loader 与 680 字节诊断卡仍为原指纹。
+
+## 2026-12-11 · M1.3 gyro 卡模块（Phase 3B imu-embedding）
+
+Phase 3B 的 `WLCP` v2 卡模块 `src/zfc_prism/loader/gyro_card.py`（`install_gyro_card`）与 CLI `build-gyro-card` 已完成并跑通 L1 静态门禁 + L2 Unicorn 验证。卡模块直接驱动 QEMU I²C 测试通道 `0x2C019000`（通道 1，配 `ZFC_ICM42605_BUS=1`，避开固件在通道 0 `0x2C018000` 的驱动布局差异）。
+
+**已完成**：
+- 卡模块流程：`configure(0x4F,0x27)` GYRO_CONFIG0 → `configure(0x50,0x47)` ACCEL_CONFIG0 → `configure(0x4E,0x0F)` PWR_MGMT0 → 8 次 `select_reg(0x1F)` + 读 12 字节（accel 0x1F..0x24 + gyro 0x25..0x2A，大端 int16）→ 写 16 字节记录（u32 LE 单调序号 + 12B 原始 IMU）到 `A:\ZFC\GYRO.BIN`（严格 8.3）。
+- 寄存器协议完全复刻 `tests/qemu_media_guest.c`：CTRL@0/STATUS@4/ADDRESS@8/DATA@0xC/ISR@0x10/TRANSFER_SIZE@0x14；MASTER=2/READ=1/NACK=4/DONE=1/RX_VALID=0x20/FIFO_CLEAR=0x40。
+- 真实产物与验证（详见 [Progress Log](../GOAL.md#progress-log) 21:14 条）：`WL.PAT` **784 B，SHA-256 `97edd79c9f74b572e6496af6701bee62bbed5fef7449b1288d698fed461d906e`**；L1 Capstone 672/672 字节全覆盖；L2 Unicorn 校验记录逐字节相符 + config 事务 + 栈平衡 + R4-R11 保存；全量 `pytest -v` **46 passed, 4 skipped**（无回归）。
+
+**未完成 / 下一步（M1.3 后半 + M1.4 起）**：
+1. 主机侧 `GYRO.BIN`（16B 记录）→ Gyroflow Protobuf JSONL 转换器（供 `tools/embed_gyro.py` 嵌入 MOV）。当前时间戳是单调采样序号而非微秒，需结合 M1.1 高分辨率时钟与真机帧率标定。
+2. L3：新增 `zfc-qemu/tests/verify_gyro_qemu.py`（冷启动 WL.PAT、静止 + 旋转 I²C 采样、带时间戳三轴回读、`Z30_LAB_UNMODELED==0`、`Z30_COPY_REJECT==0`），参照 `tests/verify_wlcp_qemu.py` 并设 `ZFC_ICM42605_TRACE6`/`ZFC_ICM42605_BUS=1`。
+3. 真机标定：轴向/符号/尺度（实机采集静止 + yaw/pitch/roll 序列），写入 `docs/PHASE3-MEDIA.md`。
+4. M1.1 仍未勾选：录影起/停/帧节拍与高分辨率时钟只定位到中高置信度（`0x102873C0` 派发器、`0x102EC940` muxer、`0x10036090` SVC#6 睡眠），详见 `outputs/phase3/m11-hooks-report.md`。
+
+**⚠️ 覆盖警示**：本次 `build-gyro-card` 覆盖了 `outputs/card/ZFC/WL.PAT` 原诊断卡（旧 1004 B，SHA-256 `945d4accbd7c0c95626fb25a7613713e5aaf2cb24f7120198f32defeac6332c4`）；如需只读诊断卡请重跑 `build-diag-card`。
+
+### 2026-12-11 21:36 CST · M1.2 与 Phase 3B 启动采样
+
+- 四项既有 QEMU 回归齐全，M1.2 已验收。归档常驻带遥测横幅，旧 784 B 卡的横幅编辑与它冲突。构建器现默认沿用常驻横幅。
+- 序号版 512 B、计时版 528 B 已在模拟静止和轴转动输入下分别通过三语冷启动。计时版 SHA-256 为 ed8faf8b11cd80690239e1c18b981e7eb2cab9e4c90763ee18a625745edc6e1b。主机工具接受 GYRO.BIN / GYRO.TS6，已将实际模拟 SD 回读嵌入合成 MOV 并逐样本反解。
+- 已确认原厂 64 位计数器读取函数。录像帧事件的调用频率、实际 I²C 通道/配置和录像关闭边界仍待只读观测。M1.3/M1.4 的录像期验收继续开放。[格式、命令及标定步骤](docs/PHASE3-MEDIA.md)
+
+### 2026-12-11 21:49 CST · 录像只读诊断
+
+已有原片即可做视频 PTS 基线，主机检查器也可读取原厂 TRACE.BIN 布局和独立同步事件。原厂 QEMU 冷启动对照通过，原厂 trace 写出例程在 Unicorn 的合成环形输入上通过，定向 pytest 8 passed / 0 skipped。真机录像期间，能被动取得独立帧与 IMU 事件的采集端仍待确定；本轮无可上机诊断卡。[方案及操作](docs/PHASE3-MEDIA.md)
+
+### 2026-12-11 22:08 CST · 原厂逐样本回调回放
+
+C 1.81 的 0x10449D06 在单包和批量路径均对桌面原片的 336 个视频样本各命中一次；QEMU 逐帧窗口能检出保持总数的 169/170 帧错配。完整原厂系统在虚拟卡挂载后接受了服务命令 2、3，间隔 12.05 秒，未触发样本提交或生成文件。M1.1 仍缺真实录像开始、逐帧与关闭边界，当前没有通过部署门禁的录像采集卡。[复现方法](docs/PHASE3-MEDIA.md)

@@ -232,6 +232,31 @@ def encode_container(
     return header + body_cipher
 
 
+def _resolve_xor_tables(
+    body: bytes,
+    *,
+    tables_path: pathlib.Path | None = None,
+    zero_samples_path: pathlib.Path | None = None,
+) -> tuple[bytes, bytes, bytes]:
+    """Resolve (t1, t2, t3) XOR tables from explicit tables.json or zero-samples JSON."""
+    if tables_path is not None:
+        return load_xor_tables(tables_path)
+    if zero_samples_path is not None:
+        zcfg = json.loads(zero_samples_path.read_text(encoding="utf-8-sig"))
+        return recover_mask_from_zero_samples(
+            body, int(zcfg["zero_anchor"]), [int(x) for x in zcfg["samples"]]
+        )
+    from importlib.resources import files
+
+    default_zs = files("zfc_prism.platform").joinpath("zfc_181_zero_samples.json")
+    if not default_zs.is_file():
+        raise ValueError("Either tables_path or zero_samples_path must be supplied to decode container")
+    zcfg = json.loads(default_zs.read_text(encoding="utf-8"))
+    return recover_mask_from_zero_samples(
+        body, int(zcfg["zero_anchor"]), [int(x) for x in zcfg["samples"]]
+    )
+
+
 def decode_container_bytes(
     data: bytes,
     *,
@@ -245,23 +270,9 @@ def decode_container_bytes(
     if body[:HEADER_LEN] != b" " * HEADER_LEN:
         raise ValueError("Space label missing (not a legacy Nikon container)")
 
-    if tables_path is not None:
-        t1, t2, t3 = load_xor_tables(tables_path)
-    elif zero_samples_path is not None:
-        zcfg = json.loads(zero_samples_path.read_text(encoding="utf-8-sig"))
-        t1, t2, t3 = recover_mask_from_zero_samples(
-            body, int(zcfg["zero_anchor"]), [int(x) for x in zcfg["samples"]]
-        )
-    else:
-        from importlib.resources import files
-
-        default_zs = files("zfc_prism.platform").joinpath("zfc_181_zero_samples.json")
-        if not default_zs.is_file():
-            raise ValueError("Either tables_path or zero_samples_path must be supplied to decode container")
-        zcfg = json.loads(default_zs.read_text(encoding="utf-8"))
-        t1, t2, t3 = recover_mask_from_zero_samples(
-            body, int(zcfg["zero_anchor"]), [int(x) for x in zcfg["samples"]]
-        )
+    t1, t2, t3 = _resolve_xor_tables(
+        body, tables_path=tables_path, zero_samples_path=zero_samples_path
+    )
 
     last_err: Exception | None = None
     for label_plain in (True, False):
@@ -271,6 +282,41 @@ def decode_container_bytes(
         except ValueError as exc:
             last_err = exc
     raise ValueError(f"Failed to decode container with any label_plain mode: {last_err}")
+
+
+def rebuild_container_with_eg(
+    stock_container_bytes: bytes,
+    new_eg_with_crc: bytes,
+    *,
+    tables_path: pathlib.Path | None = None,
+    zero_samples_path: pathlib.Path | None = None,
+) -> bytes:
+    """Re-encode a Nikon container replacing the EG module (keeping EX/TPJ untouched)."""
+    if len(new_eg_with_crc) < 4 or crc16_ccitt(new_eg_with_crc) != 0:
+        raise ValueError("Replacement EG image must include a valid trailing big-endian CRC16")
+    info = decode_container_bytes(
+        stock_container_bytes, tables_path=tables_path, zero_samples_path=zero_samples_path
+    )
+    t1, t2, t3 = _resolve_xor_tables(
+        stock_container_bytes[HEADER_LEN:],
+        tables_path=tables_path,
+        zero_samples_path=zero_samples_path,
+    )
+    replaced = False
+    modules: list[tuple[str, bytes]] = []
+    for mod in info.modules:
+        if mod.name.startswith(EG_MODULE_PREFIX):
+            modules.append((mod.name, new_eg_with_crc[:-2]))
+            replaced = True
+        else:
+            modules.append((mod.name, mod.payload))
+    if not replaced:
+        raise ValueError(f"No module starting with '{EG_MODULE_PREFIX}' found in container")
+
+    encoded = encode_container(modules, t1, t2, t3)
+    # Round-trip decode verify before returning
+    decode_container_bytes(encoded, tables_path=tables_path, zero_samples_path=zero_samples_path)
+    return encoded
 
 
 def extract_eg_from_container(
