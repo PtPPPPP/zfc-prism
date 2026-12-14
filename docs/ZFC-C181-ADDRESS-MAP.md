@@ -216,6 +216,7 @@ NOR 偏移 0x00..0x1f 为 ARM 小端向量头，0x20..0x38 为前七项引用的
 - 服务表 `0xC18E9AA8`：`IMPIIP0=0x6D` (`0xC18EA694`)、`IMPMIPU0=0x79` (`0xC18EA7E4`)、`IMPMIPU1=0x7A` (`0xC18EA800`)、`LVMIPU=0xEA` (`0xC18EB440`)、`LVIIP=0xEB` (`0xC18EB45C`)。
 - 调用链：`0x1009DFC4` -> `0x100AA6E8(mipu_id, hl_params)` -> `0x100AA71E` 调用 `0x100AADD6`（`mipu_desc=r4+0x34`、`staging_buf=r4+0x108`）-> `0x100AA736` (`0x100C9C8E` MIPU0) / `0x100AA742` (`0x100C9CA2` MIPU1) -> `0x100C9092(mipu_ctx, mipu_desc, check_flag=0, 0)` -> `0x100C9344` (`0x100C9DBE`/`0x1011D44C` Gamma `0x20383900+(bank<<18)`, 412 B)、`0x100C93F2` (`0x1011D8FA` Tone Curve `0x20385134+(bank<<18)`, 516 B)、`0x100C94FC` (`0x1011DE20` Hue/Sat `0x20381F90+(bank<<18)`, 36 B)。
 - `0x100A9580` 参数绑定：`lut_payload=[hl_params+0x360]`、`aux_buf=[hl_params+0x364]`；Gamma 6×412 B 偏移 `+0x0798, 0x0934, 0x0AD0, 0x0C6C, 0x0E08, 0x0FA4`（使能字节 `+0x39E9..0x39EE`），Tone Curve 4×516 B 偏移 `+0x195C, 0x1B60, 0x1D64, 0x1F68`（使能字节 `+0x3A01..0x3A04`），Hue/Sat 36 B 偏移 `+0x2F70`（使能字节 `+0x39D9`）。已通过 `tests/test_photo_isp.py`（Unicorn bank 0/1）验证。
+- `LV1` Hook 注入点：`0x100AA71A`（10 字节原指令 `mov r1, r6; mov r2, r4; bl #0x100aadd6; mov r0, r4`，`3146224600f05afb2046`），在 `0x100AADD6` 返回后调用 `lv_hook(arena, mipu_id=r7, mipu_desc=r6)` 仅改写 `mipu_desc+0x5C/+0x78/+0xA8` 中的瞬态指针（不改动 `hl_params` / `lut_payload`），并提取原厂参考表写入 `LVREF.BIN`。全局结构体基址 `0xC236C298`（`0x100AA6EE`），MIPU 上下文指针表 `0xC1809098+4/+8`（`0x100C9C90`/`0x100C9CA4`）。已通过 `tests/test_lv_lut.py` 与 `tools/verify_lv_lut_qemu.py` 离线验证。
 
 ### IMPJPGEN 参数与 JPEG 外设（2026-12-11 22:33 CST）
 

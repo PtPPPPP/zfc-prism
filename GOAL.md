@@ -66,6 +66,7 @@ Deliver verified, SD-card-only (`A:\ZFC\WL.PAT`) Phase 3 extensions for the alre
     1. Still pre-JPEG encoding YCbCr/frame callback site (`IMPIIP` / `IMPMIPU`), including exact pixel format (`YCbCr` subsampling/range), dimensions, line stride, buffer addresses, and lifecycle;
     2. Liveview frontend ISP `LVIIP` parameter builder feeding `0x1011D68C` (`0x20383900`), `0x1011DAD8` (`0x20385134`), `0x1011DF14` (`0x20381F90`) for 60fps `MP01` approximation.
       - [x] Mapped `LVIIP`/`LVMIPU` builder chain (`0x1009DFC4 -> 0x100AA6E8 -> 0x100AADD6 -> 0x100C9092 -> 0x1011D44C/0x1011D8FA/0x1011DE20`) and `lut_payload=[hl_params+0x360]` offsets in `docs/ZFC-C181-ADDRESS-MAP.md`, verified across bank 0/1 in `tests/test_photo_isp.py`.
+      - [x] Implemented `LV1` (`src/media/lv_lut.c`, `src/zfc_prism/loader/lv_lut.py`, `tools/build_lv_lut.py`, `tools/fit_liveview_lut.py`) redirecting transient `mipu_desc` Gamma/Tone/Hue pointers from `A:\ZFC\LVLUT.BIN` (`5,120` B) and dumping stock references to `A:\ZFC\LVREF.BIN` (`4,096` B); passed Unicorn bank 0/1 MMIO tests and QEMU cold-boot (`ER=0x4C562000`/`0x4C561001`). Offline verified; hardware `LVREF.BIN` capture pending.
 - [ ] **M2.2 Implement Phase 3C `WLCP` v2 card module**:
   - Support loading a strict 8.3 LUT data table from SD card (e.g. `A:\ZFC\LUT.BIN` / `LUT.YF4` / `LUT.MP1`), safely skipping transformation with clean logging if absent.
     - [x] 独立读卡组件只接受 14,739 B 的 LUT.BIN，完整、缺失、过短、过长均已在虚拟卡冷启动回读验证。状态字区分未启用原因；完整成片路径另行验收。
@@ -365,3 +366,8 @@ These are the **only** conditions that pause work — everything else (offline s
 - 新增 `m9.c` / `m9.py` / `build_m9.py` / `read_m9.py`（未改冻结 `M8 v2`）：启动读取 `A:\ZFC\LUT65.BIN`（`1,099,012` B），支持连续多张 M 照（Pool 9 三槽位轮换）与 `event_bits & 1`，导出 4,096 B `M9.BIN` 与 `WL.LOG`。
 - `M9.wlcp` `1,186,668` B（SHA-256 `53d0a104884598fa022ccc6b85512f4b404d949c327a70feefcf11669615f70b`），双基址编译零差异、零 VFP/NEON/aeabi，17 处重定位通过。
 - 联合 `pytest` 45/45 通过零跳过；`verify_m9_qemu.py` 冷启动两场景通过（`no-lut` `ER=0x4D392000`、`multi-cube` `ER=0x4D391002`，256/256 样本零误差、`unmodeled=0`、`copy_reject=0`）。仅离线仿真验证，待实机测试。
+
+### 2026-12-14 22:20 CST · Task B：LV1 实时取景 LVIIP 参数重定向与参考导出
+- 新增 `lv_lut.c` / `lv_lut.py` / `build_lv_lut.py` / `fit_liveview_lut.py`：在 `0x100AA71A` 仅重定向瞬态 `mipu_desc` 指针至 `A:\ZFC\LVLUT.BIN`（`5,120` B），不改动原厂 `hl_params`，并导出 `4,096` B `A:\ZFC\LVREF.BIN`。
+- `LV1.wlcp` `17,640` B（SHA-256 `cf32601558163b8f9dfc922e0f0c9bcb981157b6ed8229b8c03c377dc07ed79e`），双基址一致、零 VFP/NEON/aeabi，9 处重定位通过。
+- 联合 `pytest` 49/49 通过零跳过；`verify_lv_lut_qemu.py` 冷启动两场景通过（`ER=0x4C562000`/`0x4C561001`、`unmodeled=0`、`copy_reject=0`）。仅离线验证，寄存器位打包精度待真机 `LVREF.BIN` 实采核校。

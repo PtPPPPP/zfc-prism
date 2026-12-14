@@ -1,0 +1,320 @@
+/* LV1: 60fps Liveview LVIIP/LVMIPU parameter redirector & stock table dumper.
+ * Read-only on hl_params/lut_payload; only redirects transient mipu_desc slots. */
+#include <stddef.h>
+#include <stdint.h>
+
+typedef uint32_t U;
+#define RD(a) (*(volatile const U *)(uintptr_t)(a))
+#define BYTE(a) (*(volatile const uint8_t *)(uintptr_t)(a))
+#define HALF(a) (*(volatile const uint16_t *)(uintptr_t)(a))
+#define PTR(p) ((U)(uintptr_t)(p))
+#define FN2(address) ((U(*)(U,U))(uintptr_t)((address)|1u))
+#define FN3(address) ((U(*)(U,U,U))(uintptr_t)((address)|1u))
+#define FN4(address) ((U(*)(U,U,U,U))(uintptr_t)((address)|1u))
+#define CALL(fn,a) (((U(*)(U))(uintptr_t)((fn)|1u))(a))
+
+#define OK 0x04370080u
+#define UNKNOWN 0xffffffffu
+#define LVLUT_BYTES 5120u
+#define LVREF_BYTES 4096u
+#define LVLUT_MAGIC 0x314c564cu /* 'LVL1' */
+#define LVREF_MAGIC 0x3152564cu /* 'LVR1' */
+#define GAMMA_BYTES 412u
+#define TONE_BYTES 516u
+#define HUE_BYTES 36u
+
+enum { LV_UNINIT = 0, LV_READY = 1, LV_MISSING = 2, LV_BAD_SIZE = 3, LV_BAD_MAGIC = 4, LV_IO_ERR = 5 };
+
+extern void dma_clean(U, U);
+static inline void barrier(void) { __asm__ volatile("dmb ish":::"memory"); }
+static inline void dsb(void) { __asm__ volatile("dsb sy":::"memory"); }
+
+static int enter(U *p) {
+    U value, rc;
+    __asm__ volatile("ldrex %0,[%2]\n movs %1,#1\n cmp %0,#0\n bne 1f\n"
+                     "strex %1,%3,[%2]\n1: clrex\n dmb ish"
+                     : "=&r"(value), "=&r"(rc) : "r"(p), "r"(1) : "cc", "memory");
+    return !rc;
+}
+
+static U checksum(const U *p, U n) {
+    U h = 0;
+    while (n--) h = h * 33u ^ *p++;
+    return h;
+}
+
+static U open_file(U path, U mode, U *fd) {
+    FN2(0x1019890c)(PTR(fd), 64);
+    FN2(0x103370ae)(PTR(fd), path);
+    return FN3(0x103370b2)(PTR(fd), mode, 0) == OK ? fd[2] : UNKNOWN;
+}
+
+static int close_file(U fd) { return CALL(0x102c63fe, fd) == 0; }
+
+static U write_file(U fd, U data, U n, U clean_n) {
+    U done = 0;
+    dma_clean(data, clean_n);
+    U rc = FN4(0x102c647a)(fd, data, n, PTR(&done));
+    return !rc && done == n;
+}
+
+static U read_file(U fd, U data, U n, U expected) {
+    U got = 0;
+    return FN4(0x10337224)(fd, data, n, PTR(&got)) == OK && got == expected;
+}
+
+struct lv_lut_file {
+    U magic, version, bytes, flags;
+    U gamma_mask, tone_mask, hue_mask, bit_depth;
+    U reserved[7];
+    U hash;
+    unsigned char gamma[6][GAMMA_BYTES];
+    unsigned char tone[4][TONE_BYTES];
+    unsigned char hue[HUE_BYTES];
+    unsigned char pad[484];
+};
+
+struct lv_ref_file {
+    U magic, version, bytes, lut_status;
+    U lut_flags, lut_hash, seen_commits, applied_frames;
+    U ref_captured, last_mipu_id, gamma_slots_seen, tone_slots_seen;
+    U hue_seen, reserved[2], hash;
+    unsigned char stock_gamma[GAMMA_BYTES];
+    unsigned char stock_tone[TONE_BYTES];
+    unsigned char stock_hue[HUE_BYTES];
+    unsigned char pad[3068];
+};
+
+struct lv_box {
+    U lut_status, lut_flags, lut_hash;
+    U seen_commits, applied_frames, ref_captured, last_mipu_id;
+    U gamma_slots_seen, tone_slots_seen, hue_seen;
+    U locked, logged, writer;
+    unsigned char stock_gamma[GAMMA_BYTES];
+    unsigned char stock_tone[TONE_BYTES];
+    unsigned char stock_hue[HUE_BYTES];
+    _Alignas(512) union {
+        struct lv_lut_file f;
+        unsigned char raw[LVLUT_BYTES + 512];
+    } lut;
+    _Alignas(512) struct lv_ref_file ref_wire, readback;
+    _Alignas(512) char text[512];
+};
+
+_Static_assert(sizeof(struct lv_lut_file) == LVLUT_BYTES, "lv_lut_file size");
+_Static_assert(sizeof(struct lv_ref_file) == LVREF_BYTES, "lv_ref_file size");
+_Static_assert(offsetof(struct lv_box, ref_wire) == 6656 &&
+               offsetof(struct lv_box, readback) == 10752 &&
+               offsetof(struct lv_box, text) == 14848 &&
+               sizeof(struct lv_box) == 15360, "lv_box offsets");
+
+static void copy_bytes(unsigned char *dst, U src_addr, U n) {
+    for (U i = 0; i < n; i++) dst[i] = BYTE(src_addr + i);
+}
+
+void lv_init(struct lv_box *x, U lut_path) {
+    x->lut_hash = 0;
+    x->lut_flags = 0;
+    U obj[16], fd = open_file(lut_path, 0, obj);
+    if (fd == UNKNOWN) {
+        x->lut_status = LV_MISSING;
+        return;
+    }
+    ((void(*)(U, U))0x1002c20c)(PTR(x->lut.raw), LVLUT_BYTES + 512u);
+    U cur = PTR(x->lut.raw), rem = LVLUT_BYTES + 1u, status = LV_READY;
+    while (rem) {
+        U got = 0;
+        U rc = FN4(0x10337224)(PTR(obj), cur, rem, PTR(&got));
+        if (rc != OK || got > rem) {
+            status = LV_IO_ERR;
+            break;
+        }
+        if (got == 0) {
+            if (rem != 1u) status = LV_BAD_SIZE;
+            break;
+        }
+        cur += got;
+        rem -= got;
+        if (rem == 0) {
+            status = LV_BAD_SIZE;
+            break;
+        }
+    }
+    if (!close_file(fd)) status = LV_IO_ERR;
+    if (status == LV_READY) {
+        ((void(*)(U, U))0x1002c20c)(PTR(x->lut.raw), LVLUT_BYTES + 512u);
+        dsb();
+        const struct lv_lut_file *lf = &x->lut.f;
+        const U *words = (const U *)lf;
+        U h = checksum(words, 15) ^ checksum(words + 16, LVLUT_BYTES / 4u - 16u);
+        if (lf->magic != LVLUT_MAGIC || lf->version != 1u || lf->bytes != LVLUT_BYTES || lf->hash != h) {
+            status = LV_BAD_MAGIC;
+        } else {
+            x->lut_flags = lf->flags;
+            x->lut_hash = lf->hash;
+        }
+    }
+    x->lut_status = status;
+}
+
+void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
+    if (!mipu_desc) return;
+    if (!enter(&x->writer)) return;
+    x->seen_commits++;
+    x->last_mipu_id = mipu_id;
+
+    U gamma_ptrs = RD(mipu_desc + 0x5c);
+    U tone_ptrs = RD(mipu_desc + 0x78);
+    U hue_ptr = RD(mipu_desc + 0xa8);
+
+    if (gamma_ptrs) {
+        U mask = 0;
+        for (U i = 0; i < 6; i++) {
+            U ptr = RD(gamma_ptrs + i * 4u);
+            if (ptr) {
+                mask |= (1u << i);
+                if (!(x->ref_captured & 1u)) {
+                    copy_bytes(x->stock_gamma, ptr, GAMMA_BYTES);
+                    x->ref_captured |= 1u;
+                }
+            }
+        }
+        x->gamma_slots_seen |= mask;
+    }
+
+    if (tone_ptrs) {
+        U mask = 0;
+        for (U i = 0; i < 4; i++) {
+            U ptr = RD(tone_ptrs + i * 4u);
+            if (ptr) {
+                mask |= (1u << i);
+                if (!(x->ref_captured & 2u)) {
+                    copy_bytes(x->stock_tone, ptr, TONE_BYTES);
+                    x->ref_captured |= 2u;
+                }
+            }
+        }
+        x->tone_slots_seen |= mask;
+    }
+
+    if (hue_ptr) {
+        U ptr = RD(hue_ptr);
+        if (ptr) {
+            x->hue_seen = 1u;
+            if (!(x->ref_captured & 4u)) {
+                copy_bytes(x->stock_hue, ptr, HUE_BYTES);
+                x->ref_captured |= 4u;
+            }
+        }
+    }
+
+    if (x->lut_status == LV_READY) {
+        const struct lv_lut_file *lf = &x->lut.f;
+        U applied = 0;
+        if ((lf->flags & 1u) && gamma_ptrs) {
+            for (U i = 0; i < 6; i++) {
+                if ((lf->gamma_mask & (1u << i)) && RD(gamma_ptrs + i * 4u)) {
+                    *(volatile U *)(uintptr_t)(gamma_ptrs + i * 4u) = PTR(lf->gamma[i]);
+                    applied = 1u;
+                }
+            }
+        }
+        if ((lf->flags & 2u) && tone_ptrs) {
+            for (U i = 0; i < 4; i++) {
+                if ((lf->tone_mask & (1u << i)) && RD(tone_ptrs + i * 4u)) {
+                    *(volatile U *)(uintptr_t)(tone_ptrs + i * 4u) = PTR(lf->tone[i]);
+                    applied = 1u;
+                }
+            }
+        }
+        if ((lf->flags & 4u) && hue_ptr && (lf->hue_mask & 1u) && RD(hue_ptr)) {
+            *(volatile U *)(uintptr_t)hue_ptr = PTR(lf->hue);
+            applied = 1u;
+        }
+        if (applied) {
+            dsb();
+            x->applied_frames++;
+        }
+    }
+    barrier();
+    x->writer = 0;
+}
+
+static int binary_ref(struct lv_box *x, U path) {
+    U obj[16], fd = open_file(path, 0x301, obj);
+    if (fd == UNKNOWN) return 0;
+    int ok = write_file(fd, PTR(&x->ref_wire), sizeof x->ref_wire, sizeof x->ref_wire);
+    if (!close_file(fd) || !ok) return 0;
+    fd = open_file(path, 0, obj);
+    if (fd == UNKNOWN) return 0;
+    U dst = PTR(&x->readback);
+    ((void(*)(U, U))0x1002c20c)(dst, sizeof x->ref_wire);
+    ok = read_file(PTR(obj), dst, sizeof x->ref_wire, sizeof x->ref_wire);
+    if (!close_file(fd) || !ok) return 0;
+    for (U i = 0; i < sizeof x->ref_wire; i += 4u)
+        if (RD(dst + i) != RD(PTR(&x->ref_wire) + i)) return 0;
+    return 1;
+}
+
+static U format_lv_log(struct lv_box *x) {
+    char *p = x->text;
+    *p++ = 'L'; *p++ = 'V'; *p++ = '1';
+    for (U i = 3; i < 16; i++) {
+        U v = ((const U *)&x->ref_wire)[i];
+        *p++ = ' ';
+        for (int sh = 28; sh >= 0; sh -= 4) {
+            U d = (v >> sh) & 15u;
+            *p++ = (char)(d < 10u ? '0' + d : 'A' + d - 10u);
+        }
+    }
+    *p++ = '\r'; *p++ = '\n';
+    return PTR(p) - PTR(x->text);
+}
+
+static int summary_lv(struct lv_box *x, U path) {
+    U obj[16], fd = open_file(path, 2, obj);
+    if (fd == UNKNOWN) return 0;
+    U buf = PTR(&x->readback);
+    int ok = read_file(PTR(obj), buf, 7, 6) && RD(buf) == 0x31303d53 && HALF(buf + 4) == 0x0a0d;
+    if (ok) ok = write_file(fd, PTR(x->text), format_lv_log(x), sizeof x->text);
+    return close_file(fd) && ok;
+}
+
+U lv_export(struct lv_box *x, U ref_path, U log_path) {
+    U er = 0x4c560000u | ((x->lut_status & 15u) << 12) | (x->applied_frames & 255u);
+    if (!enter(&x->locked)) return er | 0x400u;
+    if (!enter(&x->writer)) { barrier(); x->locked = 0; return er | 0x400u; }
+
+    struct lv_ref_file *w = &x->ref_wire;
+    for (U k = 0; k < sizeof *w / 4u; k++) ((U *)w)[k] = 0;
+    w->magic = LVREF_MAGIC;
+    w->version = 1;
+    w->bytes = sizeof *w;
+    w->lut_status = x->lut_status;
+    w->lut_flags = x->lut_flags;
+    w->lut_hash = x->lut_hash;
+    w->seen_commits = x->seen_commits;
+    w->applied_frames = x->applied_frames;
+    w->ref_captured = x->ref_captured;
+    w->last_mipu_id = x->last_mipu_id;
+    w->gamma_slots_seen = x->gamma_slots_seen;
+    w->tone_slots_seen = x->tone_slots_seen;
+    w->hue_seen = x->hue_seen;
+    for (U i = 0; i < GAMMA_BYTES; i++) w->stock_gamma[i] = x->stock_gamma[i];
+    for (U i = 0; i < TONE_BYTES; i++) w->stock_tone[i] = x->stock_tone[i];
+    for (U i = 0; i < HUE_BYTES; i++) w->stock_hue[i] = x->stock_hue[i];
+    w->hash = checksum((const U *)w, 15) ^ checksum((const U *)w + 16, sizeof *w / 4u - 16u);
+    barrier();
+    x->writer = 0;
+
+    if (!BYTE(0xc180ffe4)) { er |= 0x300u; goto done; }
+    if (!binary_ref(x, ref_path)) er |= 0x100u;
+    if (!x->logged) {
+        if (summary_lv(x, log_path)) x->logged = 1;
+        else er |= 0x200u;
+    }
+done:
+    barrier();
+    x->locked = 0;
+    return er;
+}
