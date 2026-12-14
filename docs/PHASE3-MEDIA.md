@@ -1,5 +1,7 @@
 # Phase 3 · Gyroflow 与 3D LUT
 
+**2026-12-14 22:14 CST · Task A（M9）多张连拍 + SD 动态 `LUT65.BIN` 离线通过**　新建 [m9.c](../src/media/m9.c) / [m9.py](../src/zfc_prism/loader/m9.py) / [build_m9.py](../tools/build_m9.py) / [read_m9.py](../tools/read_m9.py)：开机读取 `A:\ZFC\LUT65.BIN`（`1,099,012` B），支持不限张数 M 照处理、Pool 9 三槽位与 `event_bits & 1`，导出 4,096 B `M9.BIN`；`M9.wlcp`（`1,186,668` B，SHA-256 `53d0a104...`）已过静态、Unicorn（[test_m9.py](../tests/test_m9.py)）与 QEMU 冷启动（[verify_m9_qemu.py](../tools/verify_m9_qemu.py) `ER=0x4D392000` / `0x4D391002`，256/256 样本精确匹配）。冻结版 `M8 v2` 零改动；`M9` 尚未真机实拍。
+
 **2026-12-14 21:50 CST · M8 v2 首次真机实拍通过（DSC_7947 / DSC_7948）**　64 GB 测试卡首轮实拍屏显 `WL B33 F4 S2 C01 ER 4D381008 P4 T2`，归档于 `outputs/phase4/camera-baseline/m8-v2-r1-20261214/`。`read_m8.py` 核验首张 M `DSC_7947.JPG` `0/11,136` 抽样错误（`jpeg_mae=0.296`、`mae_against_source=10.736`、`codec_valid=1/status=0/bytes=3,293,330`、Pool 8 `2->1->2`）；全帧 `2,643.8 ms`（余量 `836.1 ms`），696 条带四等分均衡但各段中位与峰值存在 2–4 ms 尖峰，定位慢段约为均匀分布的 RTOS 抢占所致。第 2 张 `DSC_7948.JPG` 干净透传（`codec_bytes=3,145,556`），并发期观测到 `event_bits=3` 与 Pool 8 `free=1/reclaim=2`。
 
 **[2026-12-14 20:59 CST · M2.1/M2.2 离线推进](ZFC-C181-ADDRESS-MAP.md)**　补全 Liveview `LVIIP`/`LVMIPU` 参数构造链（`0x1009DFC4 -> 0x100AA6E8 -> 0x100AADD6 -> 0x100C9092 -> 0x1011D44C/0x1011D8FA/0x1011DE20`）的 Unicorn bank 0/1 测试（`tests/test_photo_isp.py`）；`tools/nv65_table.py --cube` 新增 Adobe `.cube` 直接编译 `NV65` 二进制 LUT 表（`tests/test_cube_nv65.py`）。未改动冻结的 `M8 v2`。

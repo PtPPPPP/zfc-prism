@@ -1,5 +1,7 @@
 # `zfc-prism` 开发交接文档（面向原生 Ubuntu 接续开发）
 
+**2026-12-14 22:14 CST · Task A：M9 多张连拍 + SD 动态 `LUT65.BIN` 离线门禁全过**　新增 [m9.c](src/media/m9.c)、[m9.py](src/zfc_prism/loader/m9.py)、[build_m9.py](tools/build_m9.py) 与 [read_m9.py](tools/read_m9.py)（冻结的 `M8 v2` 零改动）：开机从 `A:\ZFC\LUT65.BIN` 动态读取 `1,099,012` B `NV65` 表，解除“仅首张 M 生效”限制（支持 Pool 9 三槽位轮换与 `event_bits & 1`），版本页导出 4,096 B `M9.BIN`（含 16 条拍摄记录与 256 对采样校验）。`M9.wlcp`（`1,186,668` B，SHA-256 `53d0a104...`）通过静态重定位、[test_m9.py](tests/test_m9.py) Unicorn 与 [verify_m9_qemu.py](tools/verify_m9_qemu.py) QEMU 冷启动（45/45 `pytest` 通过，`no-lut` `0x4D392000` / `multi-cube` `0x4D391002`、256/256 抽样零误差）。**仅离线仿真验证，尚未真机实拍。**
+
 **2026-12-14 21:50 CST · M8 v2 首次真机实拍通过（DSC_7947 / DSC_7948）**　64 GB 测试卡装入 [M8-v2.wlcp](outputs/phase4/m8-v2/M8-v2.wlcp)（SHA-256 `61e802ba...`）后完成双拍，屏显 `WL B33 F4 S2 C01 ER 4D381008 P4 T2`，双日志与原片只读归档于 `outputs/phase4/camera-baseline/m8-v2-r1-20261214/`。`read_m8.py` 退出 0：首张 M `DSC_7947`（4176×2784）`0/11,136` 错误、`jpeg_mae=0.296`、`mae_against_source=10.736`、`codec_valid=1/status=0/bytes=3,293,330`、Pool 8 `2->1->2` 平衡；全帧 `2,643.8 ms`（余量 `836.1 ms`），696 条带揭示多出的 ~0.64 s 为全帧均匀 RTOS 抢占而非单点阻塞；第 2 张 `DSC_7948` 干净透传并实测到 `event_bits=3` 与 Pool 8 `free=1/reclaim=2`。同日已完成 Liveview `LVIIP`/`LVMIPU` 构造链测试（[test_photo_isp.py](tests/test_photo_isp.py)）与 Adobe `.cube` -> `NV65` 编译器（[nv65_table.py](tools/nv65_table.py)）。
 
 **[2026-12-12 20:14 CST · Phase 4 离线决策](docs/PHASE4-SCALE-AND-SIMD-EVAL.md)**　推荐 M 主图先核实路径、池 1 和等待预算，L 专用池次之。原厂启动禁止 CP10/11，直接使用 NEON/VFP 不安全。无新包、无实卡操作，等机主选择目标。

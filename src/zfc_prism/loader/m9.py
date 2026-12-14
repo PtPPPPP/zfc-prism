@@ -1,0 +1,131 @@
+"""C 1.81 multi-shot M-size NV65 photo LUT loaded from A:\\ZFC\\LUT65.BIN."""
+from ..assembly import assemble, constant, invoke
+from .card_loader import ZfcLoaderConfig
+from .photo_observer import PAGE, _entry
+
+START, JOB, BIND, DONE = 0x102163BC, 0x10216346, 0x102162CE, 0x1021611E
+SITES = [START, JOB, BIND, DONE, PAGE]
+LUT65_BYTES = 512 + 65 * 65 * 65 * 4
+WIRE_OFFSET = 72192
+READBACK_OFFSET = 76288
+TEXT_OFFSET = 80384
+ARENA = 81408
+WIRE_SIZE = 4096
+
+
+def install(plan, kernel, symbols, offsets=None):
+    arena_size = (offsets or {}).get("arena", ARENA)
+    wire_offset = (offsets or {}).get("wire", WIRE_OFFSET)
+    readback_offset = (offsets or {}).get("readback", READBACK_OFFSET)
+    text_offset = (offsets or {}).get("text", TEXT_OFFSET)
+    arena = plan.alloc(bytes(arena_size), name="m9_arena")
+    lut = plan.alloc(bytes(LUT65_BYTES + 512), name="m9_lut")
+    lut_path = plan.alloc(b"A:\\ZFC\\LUT65.BIN\0", name="m9_lut_path")
+    path = plan.alloc(b"A:\\ZFC\\M9.BIN\0", name="m9_path")
+    log = plan.alloc(b"A:\\ZFC\\WL.LOG\0", name="m9_log")
+    cpu = plan.alloc(kernel, name="m9_cpu", thumb=True, is_code=True)
+    m = {
+        k: cpu + symbols[k]
+        for k in ("m9_init", "m9_call", "m9_bind", "m9_start", "m9_done", "m9_export", "lb2_stamp", "nv65_pairs")
+    }
+    plan.features["m9"] = m
+    m.update(
+        arena=arena,
+        lut=lut,
+        lut_path=lut_path,
+        m9_path=path,
+        m9_log=log,
+        wire=arena + wire_offset,
+        readback=arena + readback_offset,
+        text=arena + text_offset,
+    )
+
+    boot_entry = plan.address
+    boot_code = assemble(
+        f"""
+        push {{r4, lr}};
+        {constant('r0', arena)}
+        {constant('r1', lut)}
+        {constant('r2', lut_path)}
+        {invoke(m['m9_init'])}
+        pop {{r4, pc}};
+        """,
+        boot_entry,
+    )
+    plan.alloc(boot_code, is_code=True, thumb=True, name="m9_boot")
+    plan.on_load(boot_entry)
+    m["m9_boot"] = boot_entry
+
+    def hook(name, pc, expected, src):
+        a = plan.address
+        body = assemble(src, a)
+        orig = assemble(expected, pc)
+        assert len(orig) == 10
+        plan.alloc(body, name=name, thumb=True, is_code=True)
+        from ..assembly import jump
+
+        plan.edit(pc, jump(pc, a, length=10), name, expected=orig, is_code=True, thumb=True)
+
+    def call(fn):
+        return constant("r0", arena) + invoke(m[fn])
+
+    def go(pc):
+        return constant("r12", pc | 1) + " bx r12;"
+
+    hook(
+        "m9_enqueue",
+        START,
+        "movs r0,#1; strb r0,[r6]; mov r0,r7; bl 0x1021639a;",
+        f"""
+        movs r0,#1; strb r0,[r6]; mov r1,r7;
+        {call('m9_start')} mov r0,r7;
+        {invoke(0x1021639a)} {go(START + 10)}
+        """,
+    )
+    hook(
+        "m9_job",
+        JOB,
+        "mov r0,r5; bl 0x10216206; cbz r0,done; mov r4,r6; done:",
+        f"""
+        mov r2,r1; mov r1,r5; {constant('r3', lut)}
+        {call('m9_call')} cbz r0,notify; mov r4,r6;
+    notify:
+        {go(JOB + 10)}
+        """,
+    )
+    hook(
+        "m9_config",
+        BIND,
+        "ldr r0,[r4,#4]; add r1,sp,#64; bl 0x1019f274; ldr r0,[pc,#0x188];",
+        f"""
+        mov r1,r7; add r2,sp,#64;
+        {call('m9_bind')} ldr r0,[r4,#4]; add r1,sp,#64;
+        {invoke(0x1019f274)} {constant('r0', 0xc1d80308)} {go(BIND + 10)}
+        """,
+    )
+    hook(
+        "m9_event",
+        DONE,
+        "ldr r0,[sp,#4]; lsls r0,r0,#31; beq 0x102161a4; ldr.w r0,[r9,#24];",
+        f"""
+        push.w {{r0-r3,r12,lr}}; ldr r1,[sp,#44]; ldr r2,[sp,#28];
+        {call('m9_done')} pop.w {{r0-r3,r12,lr}};
+        ldr r0,[sp,#4]; lsls r0,r0,#31; bne completed;
+        {go(0x102161a4)}
+    completed:
+        ldr.w r0,[r9,#24]; {go(DONE + 10)}
+        """,
+    )
+    _entry(
+        plan,
+        PAGE,
+        "push.w {r4-r11,lr}; sub sp,#0x54; mov.w r11,#0;",
+        f"""
+        push.w {{r0-r12,lr}};
+        {constant('r1', path)} {constant('r2', log)}
+        {call('m9_export')}
+        {constant('r1', ZfcLoaderConfig().page0_record + 32)} str r0,[r1];
+        pop.w {{r0-r12,lr}};
+        """,
+        "m9_page",
+    )

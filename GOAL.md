@@ -71,6 +71,7 @@ Deliver verified, SD-card-only (`A:\ZFC\WL.PAT`) Phase 3 extensions for the alre
     - [x] 独立读卡组件只接受 14,739 B 的 LUT.BIN，完整、缺失、过短、过长均已在虚拟卡冷启动回读验证。状态字区分未启用原因；完整成片路径另行验收。
     - [x] Added Adobe `.cube` to `NV65` direct compiler (`tools/nv65_table.py --cube`) verified byte-exact on 17³ identity/nonlinear and within error <= 2 on 33³ in `tests/test_cube_nv65.py`.
   - Implement in-camera LUT processing hook(s) using Keystone Thumb-2/ARM and expose via CLI (`build-lut-card` or unified card builder).
+    - [x] Implemented `M9` (`src/media/m9.c`, `src/zfc_prism/loader/m9.py`, `tools/build_m9.py`, `tools/read_m9.py`) supporting unlimited M-size shots, runtime `A:\ZFC\LUT65.BIN` (`1,099,012` B) loading, Pool 9 slot rotation, `event_bits & 1`, and 256-sample `M9.BIN` audit; passed Unicorn (`tests/test_m9.py`) and QEMU cold-boot (`tools/verify_m9_qemu.py`). Offline verified only (real camera pending).
 - [ ] **M2.3 Full 3-Layer Verification of the final `WL.PAT`**:
   - [x] 合成输入子项。原厂消息重复提交验证，QEMU 配置与启动，主机 JPEG 编码与虚拟 FAT 回读，三语菜单和模块散列核对。未覆盖实机快门和硬件编码。
   - **L1 & L2**: `pytest` + Unicorn tests compare in-camera ARM LUT output against `tools/preview_lut.py` reference for both an **identity LUT** and a **nonlinear LUT** (verifying dimensions, stride, range, max RGB8 delta, stack & `R4–R11` preservation).
@@ -359,3 +360,8 @@ These are the **only** conditions that pause work — everything else (offline s
 - `read_m8.py` 退出 0：`DSC_7947` 抽样 `0/11,136` 错误，`jpeg_mae=0.296`，`mae_against_source=10.736`，`codec_valid=1 / codec_status=0 / codec_bytes=3,293,330`，Pool 8 `2->1->2` 平衡。
 - 全帧 `2,643.8 ms`（搬运 `400.7` / LUT `2,003.1` / 写回 `215.3` / 抽样 `23.6 ms`，余量 `836.1 ms`）；四等分均衡但各段峰值达 2–4 ms，定位总耗时中约 `0.64 s` 为均匀 RTOS 抢占。
 - 第 2 张 `DSC_7948` 干净透传（`redirected=0`、`codec_status=0`、`codec_bytes=3,145,556`）；同时捕获 `seq 5..8` 出现 `event_bits=3` (`bit0|bit1`) 硬件标志与 Pool 8 `free=1/reclaim=2`。
+
+### 2026-12-14 22:14 CST · Task A：M9 多张连拍 + SD 动态 `LUT65.BIN` 离线门禁全过
+- 新增 `m9.c` / `m9.py` / `build_m9.py` / `read_m9.py`（未改冻结 `M8 v2`）：启动读取 `A:\ZFC\LUT65.BIN`（`1,099,012` B），支持连续多张 M 照（Pool 9 三槽位轮换）与 `event_bits & 1`，导出 4,096 B `M9.BIN` 与 `WL.LOG`。
+- `M9.wlcp` `1,186,668` B（SHA-256 `53d0a104884598fa022ccc6b85512f4b404d949c327a70feefcf11669615f70b`），双基址编译零差异、零 VFP/NEON/aeabi，17 处重定位通过。
+- 联合 `pytest` 45/45 通过零跳过；`verify_m9_qemu.py` 冷启动两场景通过（`no-lut` `ER=0x4D392000`、`multi-cube` `ER=0x4D391002`，256/256 样本零误差、`unmodeled=0`、`copy_reject=0`）。仅离线仿真验证，待实机测试。

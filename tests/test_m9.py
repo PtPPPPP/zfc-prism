@@ -1,0 +1,504 @@
+"""Unicorn + static verification for M9 (multi-shot M-size NV65 LUT loaded from SD)."""
+import hashlib
+from pathlib import Path
+import random
+import struct
+
+import pytest
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import (
+    UC_ARM_REG_LR,
+    UC_ARM_REG_PC,
+    UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
+)
+
+from test_photo_observer import BASE, CLOCK, DESC, LOAD, UnicornHarness, stock
+from zfc_prism.assembly import assemble, constant, disassemble, invoke
+from zfc_prism.loader.card_loader import DEFAULT_RESIDENT_ID, build_card_patch
+from zfc_prism.loader.m9 import LUT65_BYTES, SITES, WIRE_SIZE
+from zfc_prism.plan import Plan
+from zfc_prism.wlcp import CHECK_BASES, LINK_BASE, relocate, unpack_wlcp
+
+ROOT = Path(__file__).resolve().parents[1]
+A = 0xC1DA4960
+MUTEX = 0xC1EB5600
+META = 0xC2B6D470
+SRC0, SRC1, SRC2 = 0xF6BAE800, 0xF931A800, 0xFBA86800
+DST = 0xEF56A800
+GAP = 20668416
+W, H, S = 4176, 2784, 4224
+SPAN = GAP + S * H
+OK = 0x04370080
+
+
+def words(*v):
+    return struct.pack(f"<{len(v)}I", *v)
+
+
+def tight(plane):
+    return b"".join(plane[i : i + W] for i in range(0, len(plane), S))
+
+
+def sample_cube_33(tmp_path: Path) -> bytes:
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    from nv65_table import pack_cube
+
+    n = 33
+    lines = ["TITLE \"Test Warm Film 33\"", f"LUT_3D_SIZE {n}", ""]
+    for b in range(n):
+        bf = b / (n - 1)
+        for g in range(n):
+            gf = g / (n - 1)
+            for r in range(n):
+                rf = r / (n - 1)
+                ro = min(1.0, max(0.0, 0.92 * rf + 0.08 * gf + 0.04))
+                go = min(1.0, max(0.0, 0.96 * gf + 0.04 * (rf * (1.0 - bf))))
+                bo = min(1.0, max(0.0, 0.88 * bf + 0.06 * gf + 0.02))
+                lines.append(f"{ro:.6f} {go:.6f} {bo:.6f}")
+    cube_path = tmp_path / "warm33.cube"
+    cube_path.write_text("\n".join(lines) + "\n")
+    data = pack_cube(cube_path)
+    assert len(data) == LUT65_BYTES
+    return data
+
+
+@pytest.fixture(scope="module")
+def artifact(stock):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(ROOT / "tools"))
+        from build_m9 import build
+
+    blob, plan, feature = build()
+    patch = unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
+    assert [e.address for e in patch.edits] == SITES
+    assert len(patch.init) == 1
+    assert len(blob) - 24 <= 0x200000
+    for base in (LINK_BASE, *CHECK_BASES, LOAD):
+        check_plan = Plan(stock, tail_base=base, card=True)
+        feature(check_plan)
+        tail = relocate(patch.tail, patch.relocs, base - LINK_BASE)
+        assert bytes(check_plan.tail) == tail
+        for addr, n, thumb, _ in check_plan.code_spans:
+            disassemble(tail[addr - base : addr - base + n], addr, thumb=thumb)
+        for edit, direct in zip(patch.edits, check_plan.edits, strict=True):
+            assert relocate(edit.replacement, edit.relocs, base - LINK_BASE) == direct.replacement
+    return patch, {k: v + LOAD - LINK_BASE for k, v in plan.features["m9"].items()}
+
+
+def install_fs_hooks(e: UnicornHarness, files: dict[str, bytes], *, chunk_size: int = 65536, io_fail: bool = False):
+    handles: dict[int, tuple[str, int, int]] = {}
+    next_fd = 10
+
+    def read_cstr(addr: int) -> str:
+        raw = bytearray()
+        while len(raw) < 128:
+            b = e.read(addr + len(raw), 1)
+            if b == b"\x00":
+                break
+            raw.extend(b)
+        return raw.decode("ascii")
+
+    def fs_hook(cpu, pc, size, unused):
+        nonlocal next_fd
+        a, b, c, d = [cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        ret = 0
+        if pc in (0x1002C20C, 0x1002C1E4):
+            pass
+        elif pc == 0x1019890C:
+            e.write(a, bytes(b))
+        elif pc == 0x103370AE:
+            e._fs_paths[a] = read_cstr(b)
+        elif pc == 0x103370B2:
+            path = e._fs_paths.get(a, "")
+            if b == 0 and path not in files:
+                ret = 0x80000001
+            else:
+                if b & 0x200:
+                    files[path] = b""
+                elif b == 2 and path in files:
+                    pass
+                fd = next_fd
+                next_fd += 1
+                e.write(a + 8, words(fd))
+                handles[fd] = (path, b, 0)
+                e._fs_fd_map[a] = fd
+                ret = OK
+        elif pc == 0x10337224:
+            fd = e._fs_fd_map.get(a, 0)
+            if fd not in handles or io_fail:
+                ret = 0x80000002
+            else:
+                path, mode, pos = handles[fd]
+                data = files.get(path, b"")
+                take = min(c, max(0, len(data) - pos), chunk_size)
+                if take:
+                    e.write(b, data[pos : pos + take])
+                e.write(d, words(take))
+                handles[fd] = (path, mode, pos + take)
+                ret = OK
+        elif pc == 0x102C647A:
+            if a not in handles or io_fail:
+                ret = 1
+            else:
+                path, mode, pos = handles[a]
+                payload = e.read(b, c)
+                cur = bytearray(files.get(path, b""))
+                if pos > len(cur):
+                    cur.extend(bytes(pos - len(cur)))
+                cur[pos : pos + c] = payload
+                files[path] = bytes(cur)
+                e.write(d, words(c))
+                handles[a] = (path, mode, pos + c)
+                ret = 0
+        elif pc == 0x102C63FE:
+            if a in handles:
+                del handles[a]
+                ret = 0
+            else:
+                ret = 1
+        cpu.reg_write(UC_ARM_REG_R0, ret)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    e._fs_paths = {}
+    e._fs_fd_map = {}
+    for pc in (0x1002C20C, 0x1002C1E4, 0x1019890C, 0x103370AE, 0x103370B2, 0x10337224, 0x102C647A, 0x102C63FE):
+        e.map_region(pc, 4)
+        e._uc.hook_add(UC_HOOK_CODE, fs_hook, begin=pc, end=pc)
+
+
+def prepare_harness(stock, artifact, files: dict[str, bytes], *, io_fail: bool = False):
+    patch, m = artifact
+    e = UnicornHarness()
+    e.write(BASE, stock)
+    e.write(LOAD, relocate(patch.tail, patch.relocs, LOAD - LINK_BASE))
+    for edit in patch.edits:
+        e.write(edit.address, relocate(edit.replacement, edit.relocs, LOAD - LINK_BASE))
+    install_fs_hooks(e, files, io_fail=io_fail)
+    e.call_thumb(m["m9_boot"], (LOAD,), max_insns=0)
+    return e, m
+
+
+def nv65_reference(e: UnicornHarness, m: dict, raw: bytes) -> bytes:
+    src = 0x40000000
+    dst = 0x44000000
+    wrapper = 0x38000000
+    n = W * H
+    e.write(src, raw)
+    e.map_region(dst, 2 * n)
+    e.write(
+        wrapper,
+        assemble(
+            f"""
+        push {{r4,lr}}; sub sp,#8;
+        {constant('r4',dst+n)} str r4,[sp];
+        {constant('r4',n//2)} str r4,[sp,#4];
+        {invoke(m['nv65_pairs'])}
+        add sp,#8; pop {{r4,pc}};
+    """,
+            wrapper,
+        ),
+    )
+    e.call_thumb(wrapper, (m["lut"], src, src + n, dst), max_insns=0)
+    return e.read(dst, 2 * n)
+
+
+def setup_dispatch_env(e: UnicornHarness):
+    e.write(A, bytes(0x5EE0))
+    e.write(0xC18102C8, words(0, 0))
+    e.write(MUTEX, words(0x10000E4))
+    e.write(0xC265D2E4, b"\x02")
+    e.write(0xC180FFE4, b"\x04")  # SD mounted (exFAT)
+    for i, base in enumerate((DST, SRC0)):
+        p = A + i * 0x2F70
+        e.write(p, words(base, 0x7644000, 0x276C000, 7, 104))
+        e.write(p + 28, words(2))
+        e.write(p + 44, words(3, META))
+    for i in range(3):
+        p = META + i * 28
+        e.write(p, words(DST + i * 0x276C000, 0x276C000, META + 84 + 104 * i, 104, 0, 0, p))
+    set_pool8_free(e, 2)
+    ctx, table, quality, result = [0x31000000 + 4096 * i for i in range(4)]
+    e.write(0xC1809064, words(0, ctx, table) + bytes(24))
+    e.write(0xC1801CD4, bytes(4))
+    e.write(ctx, words(0, result) + bytes(24))
+    e.write(result, bytes(160))
+    e.write(table, words(0, 0, quality | 1))
+    e.write(quality, bytes(4))
+    e.map_region(0x24072000, 4096)
+    e.map_region(DST, SPAN)
+    return quality, result
+
+
+def set_pool8_free(e: UnicornHarness, free: int):
+    e.write(A + 28, words(free))
+    for root, indices in ((A + 20, list(reversed(range(free)))), (A + 32, list(range(free, 3)))):
+        ring = [root] + [META + 28 * i + 16 for i in indices]
+        for i, p in enumerate(ring):
+            e.write(p, words(ring[(i + 1) % len(ring)], ring[i - 1]))
+
+
+def test_sd_lut_loader_statuses(stock, artifact, tmp_path):
+    lut_bytes = sample_cube_33(tmp_path)
+
+    e, m = prepare_harness(stock, artifact, {"A:\\ZFC\\WL.LOG": b"S=01\r\n"})
+    e.write(0xC180FFE4, b"\x04")
+    er = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D392000
+
+    e_short, m = prepare_harness(stock, artifact, {"A:\\ZFC\\LUT65.BIN": lut_bytes[:-1], "A:\\ZFC\\WL.LOG": b"S=01\r\n"})
+    e_short.write(0xC180FFE4, b"\x04")
+    er = e_short.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D393000
+
+    e_long, m = prepare_harness(stock, artifact, {"A:\\ZFC\\LUT65.BIN": lut_bytes + b"\x00", "A:\\ZFC\\WL.LOG": b"S=01\r\n"})
+    e_long.write(0xC180FFE4, b"\x04")
+    er = e_long.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D393000
+
+    e_io, m = prepare_harness(stock, artifact, {"A:\\ZFC\\LUT65.BIN": lut_bytes, "A:\\ZFC\\WL.LOG": b"S=01\r\n"}, io_fail=True)
+    e_io.write(0xC180FFE4, b"\x04")
+    er = e_io.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D394300 or er == 0x4D394000
+
+    files = {"A:\\ZFC\\LUT65.BIN": lut_bytes, "A:\\ZFC\\WL.LOG": b"S=01\r\n"}
+    e_ok, m = prepare_harness(stock, artifact, files)
+    e_ok.write(0xC180FFE4, b"\x04")
+    assert e_ok.read(m["lut"], LUT65_BYTES) == lut_bytes
+    er = e_ok.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D391000
+    assert len(files["A:\\ZFC\\M9.BIN"]) == WIRE_SIZE
+    assert files["A:\\ZFC\\WL.LOG"].startswith(b"S=01\r\nM91 ")
+
+
+def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_path):
+    lut_bytes = sample_cube_33(tmp_path)
+    files = {"A:\\ZFC\\LUT65.BIN": lut_bytes, "A:\\ZFC\\WL.LOG": b"S=01\r\n"}
+    e, m = prepare_harness(stock, artifact, files)
+    quality, result = setup_dispatch_env(e)
+
+    rng = random.Random(2026)
+    y0, uv0 = rng.randbytes(S * H), rng.randbytes(S * H)
+    y1, uv1 = rng.randbytes(S * H), rng.randbytes(S * H)
+    e.map_region(SRC0, SPAN)
+    e.map_region(SRC1, SPAN)
+    e.map_region(SRC2, SPAN)
+    e.write(SRC0, y0)
+    e.write(SRC0 + GAP, uv0)
+    e.write(SRC1, y1)
+    e.write(SRC1 + GAP, uv1)
+    e.write(SRC2, bytes(S * H))
+    e.write(SRC2 + GAP, bytes(S * H))
+
+    def forbidden(*args):
+        raise AssertionError("source frame overwritten")
+
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC0, end=SRC0 + SPAN - 1)
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC1, end=SRC1 + SPAN - 1)
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC2, end=SRC2 + SPAN - 1)
+
+    expected0 = nv65_reference(e, m, tight(y0) + tight(uv0))
+    expected1 = nv65_reference(e, m, tight(y1) + tight(uv1))
+
+    t = 2**32 - 5000
+    held = False
+    frees = 0
+    tasks = []
+    current_event_bits = 1
+    lose_completion = False
+
+    def hook(cpu, pc, size, unused):
+        nonlocal held, t, frees
+        a, b, c, d = [cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        ret = 1
+        if pc == CLOCK:
+            tag = cpu.reg_read(4)
+            t += {8: 100, 9: 500, 10: 3100, 11: 640, 12: 20}.get(tag, 4)
+            e.write(a, struct.pack("<Q", t))
+        elif pc == 0x101988FA and a == MUTEX:
+            assert not held
+            held = True
+            ret = 1
+        elif pc == 0x101988DE and a == MUTEX:
+            assert held
+            held = False
+            ret = 0
+        elif pc in (0x101A2216, 0x101A2254):
+            assert held and a == A
+            if pc == 0x101A2254:
+                frees += 1
+            return
+        elif pc == 0x1011AB22:
+            assert a == 0xC1D80308
+            cpu.reg_write(UC_ARM_REG_R0, b)
+            cpu.reg_write(UC_ARM_REG_PC, 0x10216315)
+            return
+        elif pc == quality:
+            ret = 1
+        elif pc == 0x1011AB98:
+            if b == 16:
+                assert d == 5000
+            else:
+                assert b == 5 and d == 1000
+                if lose_completion:
+                    ret = 0
+                else:
+                    e.write(c, words(current_event_bits))
+                    e.write(result + 0x90, words(3_200_000))
+                    e.write(result + 0x98, words(0x60001))
+                    cpu.reg_write(UC_ARM_REG_R0, 0x41051401)
+                    cpu.reg_write(UC_ARM_REG_R1, result)
+                    cpu.reg_write(UC_ARM_REG_PC, 0x102161B3)
+                    return
+        cpu.reg_write(UC_ARM_REG_R0, ret)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    for pc in (
+        CLOCK,
+        0x101988FA,
+        0x101988DE,
+        0x101A2216,
+        0x101A2254,
+        0x1011AB22,
+        quality,
+        0x1011AB98,
+        0x1011AB80,
+        0x1011AB88,
+        0x1019F13A,
+        0x1019F238,
+        0x1019F1AA,
+    ):
+        e._uc.hook_add(UC_HOOK_CODE, hook, begin=pc, end=pc)
+
+    def mem_write(cpu, access, addr, size, val, user):
+        if val & 1:
+            assert not held
+            tasks.append(struct.unpack("<II", e.read(0x24072430, 8)))
+
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, mem_write, begin=0x24072004, end=0x24072007)
+
+    def shoot_m(src_y: int, event_bits: int, pool8_free: int, lost: bool = False):
+        nonlocal current_event_bits, lose_completion
+        current_event_bits = event_bits
+        lose_completion = lost
+        set_pool8_free(e, pool8_free)
+        e.write(DESC, struct.pack("<BxHH6x4I", 1, W, H, S, S, src_y, src_y + GAP) + bytes(196))
+        e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+
+    # Shot 1: SRC0, event_bits=1, pool8_free=2 -> PUBLISHED + pixels match reference
+    shoot_m(SRC0, 1, 2)
+    assert tasks[-1] == (DST, DST + GAP)
+    assert tight(e.read(DST, S * H)) + tight(e.read(DST + GAP, S * H)) == expected0
+    assert frees == 1 and e.read(A + 28, 4) == words(2)
+
+    # Shot 2: SRC1, event_bits=3 (DSC_7948 real-hardware flag!) -> ALSO PUBLISHED!
+    e.write(DST, b"\x55" * SPAN)
+    shoot_m(SRC1, 3, 2)
+    assert tasks[-1] == (DST, DST + GAP)
+    assert tight(e.read(DST, S * H)) + tight(e.read(DST + GAP, S * H)) == expected1
+    assert frees == 2 and e.read(A + 28, 4) == words(2)
+
+    # Shot 3: SRC2, pool8_free=1 -> POOL_LOW clean passthrough (no Pool 8 touch)
+    shoot_m(SRC2, 1, 1)
+    assert tasks[-1] == (SRC2, SRC2 + GAP)
+    assert frees == 2 and e.read(A + 28, 4) == words(1)
+
+    # Shot 4: SRC0 recovers cleanly once pool8_free returns to 2 -> published_m becomes 3
+    shoot_m(SRC0, 1, 2)
+    assert tasks[-1] == (DST, DST + GAP)
+    assert tight(e.read(DST, S * H)) + tight(e.read(DST + GAP, S * H)) == expected0
+    assert frees == 3 and e.read(A + 28, 4) == words(2)
+
+    er = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D391003
+
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import read_m9
+
+    parsed = read_m9.parse_bin(files["A:\\ZFC\\M9.BIN"], table=lut_bytes)
+    log_check = read_m9.verify_log_line(files["A:\\ZFC\\WL.LOG"], parsed)
+    assert log_check["fields"][0] == 1
+    hdr = parsed["header"]
+    assert (hdr["total_m"], hdr["published_m"], hdr["skipped_pool_low"], hdr["quarantined"]) == (4, 3, 1, 0)
+    assert parsed["lut_check"]["table_hash_match"] is True
+    assert parsed["lut_check"]["sample_mismatches"] == 0
+    assert parsed["shots"][1]["event_bits"] == 3 and parsed["shots"][1]["status"] == 1
+    assert parsed["shots"][2]["status"] == 2  # POOL_LOW
+
+    # Shot 5: lost completion -> quarantine, never returns block, Shot 6 safely passthroughs
+    shoot_m(SRC1, 1, 2, lost=True)
+    assert e.read(A + 28, 4) == words(1)
+    assert frees == 3
+    shoot_m(SRC2, 1, 2)
+    assert tasks[-1] == (SRC2, SRC2 + GAP)
+    er2 = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er2 == 0x4D391803
+
+
+def test_missing_lut_passthrough(stock, artifact):
+    e, m = prepare_harness(stock, artifact, {"A:\\ZFC\\WL.LOG": b"S=01\r\n"})
+    quality, result = setup_dispatch_env(e)
+    e.map_region(SRC0, SPAN)
+    tasks = []
+    t = 2**32 - 5000
+
+    def hook(cpu, pc, size, unused):
+        nonlocal t
+        a, b, c, d = [cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        if pc == CLOCK:
+            t += 10
+            e.write(a, struct.pack("<Q", t))
+            ret = 1
+        elif pc == 0x101988FA:
+            ret = 1
+        elif pc == 0x101988DE:
+            ret = 0
+        elif pc == 0x1011AB22:
+            cpu.reg_write(UC_ARM_REG_R0, b)
+            cpu.reg_write(UC_ARM_REG_PC, 0x10216315)
+            return
+        elif pc == 0x1011AB98 and b == 5:
+            e.write(c, words(1))
+            e.write(result + 0x90, words(3_000_000))
+            e.write(result + 0x98, words(0x60001))
+            cpu.reg_write(UC_ARM_REG_R0, 0x41051401)
+            cpu.reg_write(UC_ARM_REG_R1, result)
+            cpu.reg_write(UC_ARM_REG_PC, 0x102161B3)
+            return
+        else:
+            ret = 1
+        cpu.reg_write(UC_ARM_REG_R0, ret)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+    for pc in (
+        CLOCK,
+        quality,
+        0x101988FA,
+        0x101988DE,
+        0x1011AB22,
+        0x1011AB98,
+        0x1011AB80,
+        0x1011AB88,
+        0x1019F13A,
+        0x1019F238,
+        0x1019F1AA,
+    ):
+        e._uc.hook_add(UC_HOOK_CODE, hook, begin=pc, end=pc)
+
+    def mem_write(cpu, access, addr, size, val, user):
+        if val & 1:
+            tasks.append(struct.unpack("<II", e.read(0x24072430, 8)))
+
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, mem_write, begin=0x24072004, end=0x24072007)
+    e.write(DESC, struct.pack("<BxHH6x4I", 1, W, H, S, S, SRC0, SRC0 + GAP) + bytes(196))
+    e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+    assert tasks == [(SRC0, SRC0 + GAP)]
+    assert e.read(A + 28, 4) == words(2)
+    er = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er == 0x4D392000
