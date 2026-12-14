@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JP5 色度测试 · 点击色卡切换全屏</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#17191c; color:#e8e9ee; font:15px system-ui,sans-serif; display:grid; place-items:center; align-content:center; min-height:100dvh }
+p { margin:0 0 12px; text-align:center }
+button { display:grid; grid-template:repeat(4,1fr)/repeat(6,1fr); width:min(100vw,calc(150dvh - 120px)); aspect-ratio:3/2; border:0; padding:0; cursor:zoom-in; background:#17191c }
+body.view button { width:min(100vw,150dvh); cursor:zoom-out }
+body.view p { display:none }
+</style>
+<p>点击色卡切换全屏 · 横拍，让色块铺满取景框 · 稍微失焦</p>
+<button aria-label="切换全屏，显示 6 列 4 行的 JP5 测试色块"></button>
+<script>
+// This is a discrimination target, not a calibrated color reference.
+const colors = [
+  'ee2542','164bfa','19d34f','f9e22d','16dae5','eb22ce',
+  'f3f3f3','f02a1b','2321db','121212','ea20a9','009375',
+  '195ee0','f7cb25','dc1472','1ae9e5','17a332','ec4525',
+  '7644dc','11ca72','f88423','2850dc','888888','df1640'
+]
+const chart = document.querySelector('button')
+for (const color of colors) {
+  const swatch = document.createElement('span')
+  swatch.style.backgroundColor = '#' + color
+  chart.append(swatch)
+}
+chart.onclick = async () => {
+  if (document.fullscreenElement) return document.exitFullscreen()
+  if (!document.body.classList.toggle('view')) return
+  try { await document.documentElement.requestFullscreen() } catch {}
+}
+document.onfullscreenchange = () => document.body.classList.toggle('view', !!document.fullscreenElement)
+</script>
+</html>

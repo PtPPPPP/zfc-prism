@@ -18,22 +18,24 @@ from zfc_prism.verify.unicorn_emu import UnicornHarness
 from zfc_prism.wlcp import CHECK_BASES, LINK_BASE, relocate, unpack_wlcp
 
 
-@pytest.fixture(scope="module", params=["reader", "worker"])
+@pytest.fixture(scope="module", params=["reader", "worker", "stage"])
 def reader(request, tmp_path_factory):
     path = Path(__file__).resolve().parents[1] / "inputs" / CONTAINER_NAME
     if not path.is_file():
         pytest.skip("Official C 1.81 container required")
     stock = extract_eg_from_container(path.read_bytes())
     feature = install_photo_table
-    if request.param == "worker":
+    if request.param in ("worker", "stage"):
         if not shutil.which("arm-none-eabi-gcc"):
             pytest.skip("ARM compiler required for the combined photo module")
         with pytest.MonkeyPatch.context() as mp:
             mp.syspath_prepend(str(path.parents[1] / "tools"))
             from photo_kernel import build_kernel
-        kernel, entry = build_kernel(tmp_path_factory.mktemp("photo-elf"))
+        kernel, entry = build_kernel(tmp_path_factory.mktemp("photo-elf"), stage=request.param == "stage")
         def feature(plan):
             install_photo_worker(plan, kernel, entry)
+            if request.param == "stage":
+                plan.features["stage"] = dict(offline=True)
     blob, patch = build_card_patch(stock, features=[feature])
     return stock, unpack_wlcp(blob, expected_resident_id=patch.resident_id), feature, hashlib.sha256(blob).hexdigest()
 
@@ -109,6 +111,21 @@ def test_table_short_reads_and_faults(reader, fault, size, expected):
     if expected == READY:
         assert emu.read(fields["table"], LUT_BYTES) == data
 
+    if "stage" in plan.features:
+        job, params, src, dst = (0x41000000+i*4096 for i in range(4))
+        emu.write(job, struct.pack("<6I", params, dst, 4, 2, 2, 0))
+        emu.write(params, bytes(184))
+        emu.write(params+0x18, struct.pack("<BxHH", 1, 2, 1))
+        emu.write(params+0x70, struct.pack("<4I", src, src+2, 2, 2))
+        emu.write(src, b"abcd")
+        emu.write(dst, b"!!!!")
+        rc = emu.call_thumb(plan.features["photo_worker"]["entry"], (job,)).r0
+        assert rc == int(expected == READY) and emu.read(src, 4) == b"abcd"
+        active = dst if rc else src
+        assert emu.read(params+0x70, 8) == struct.pack("<II", active, active+2)
+        if not rc:
+            assert emu.read(dst, 4) == b"!!!!"
+        return
     if "photo_worker" in plan.features:
         entry = plan.features["photo_worker"]["entry"]
         frame = 0x41000000

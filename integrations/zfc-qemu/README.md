@@ -24,4 +24,6 @@ python3 tests/verify_firmware_update_qemu.py
 
 补丁包含三语 gyro 卡冷启动回归及共用的 FAT32/菜单测试工具。先在主项目生成对应卡包和准备归档常驻输入，再运行 [逐步复跑命令](../../docs/PHASE3-MEDIA.md#计时回读与-gyroflow-主机链路2026-12-11-2136-cst)。
 
-本次归档还包含原有的探针、只读 NOR 诊断和遥测回归（`tests/verify_probe_qemu.py`、`tests/verify_nor_diag_qemu.py`、`tests/verify_telemetry_qemu.py`）。完整补丁已与本地 17 个 QEMU 源文件逐字节核对。
+本次归档还包含原有的探针、只读 NOR 诊断和遥测回归（`tests/verify_probe_qemu.py`、`tests/verify_nor_diag_qemu.py`、`tests/verify_telemetry_qemu.py`）。完整补丁已与本地 18 个 QEMU 源文件逐字节核对。
+
+`tests/verify_lut_qemu.py` 使用相邻的 `zfc-prism-main` 工程，按[照片 LUT 复跑说明](../../docs/PHASE3-MEDIA.md#照片-lut-虚拟卡与-jpeg-设备边界)准备输入。JPEG 寄存器输入模型默认关闭。测试用合成平面和主机 FFmpeg 压缩，尚未模拟相机硬件编码完成事件。

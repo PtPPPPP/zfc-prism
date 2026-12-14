@@ -108,29 +108,61 @@ def test_invalid_frame_is_untouched(thumb, length, width, height, stride, table_
 
 @pytest.mark.parametrize("grade", ["identity", "nonlinear"])
 def test_full601_nv16_candidate(thumb, grade):
+    y = bytes([0, 255, 45, 125, 67, 185, 84, 134, 201, 207])
+    c = bytes([16, 240, 168, 146, 204, 147, 117, 98, 218, 33, 70])
+    check_nv16(thumb, grade, y, c, 4, 2, 6, 7)
+
+
+@pytest.mark.parametrize("grade", ["identity", "nonlinear"])
+@pytest.mark.parametrize("shot,digest", [
+    (7908, "d92c3ba072e262916688e72109f798deaa19d08642f33c1dc197f075c12fc236"),
+    (7909, "664e11549c40b1af60231d1db6775a0c3930c9d9e4f6f13f3a964dbc10f4521d"),
+], ids=["7908", "7909"])
+def test_jp5_offline(thumb, grade, record_property, shot, digest):
+    """Run only on private copies of isolated pairs. BT.601 remains a hypothesis."""
+    from zfc_prism.loader.photo_samples import decode_grid
+    import hashlib
+    path = ROOT / f"outputs/phase3/camera-baseline/observer-v5-{shot}/JP5_01.BIN"
+    if not path.exists():
+        pytest.skip(f"Requires local JP5 capture from DSC_{shot}")
+    data = path.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == digest
+    capture = decode_grid(data)
+    assert not capture["lost"]
+    grid = capture["sample"]["grid"]
+    y = bytes(v for pair in grid for v in pair[:2])
+    c = bytes(v for pair in grid for v in pair[2:])
+    changed = check_nv16(thumb, grade, y, c, 24, 8, 24, 24)
+    record_property("changed_bytes", changed)
+    assert (changed > 0) == (grade == "nonlinear")
+
+
+def check_nv16(thumb, grade, y, c, width, height, ys, cs_stride):
     entries, code = thumb
     emu = UnicornHarness()
     emu.write(CODE, code)
     yptr, cptr = FRAME, FRAME+0x1000
-    y = bytes([0, 255, 45, 125, 67, 185, 84, 134, 201, 207])
-    c = bytes([16, 240, 168, 146, 204, 147, 117, 98, 218, 33, 70])
     emu.write(yptr, y)
     emu.write(cptr, c)
-    frame = (yptr, cptr, len(y), len(c), 4, 2, 6, 7)
+    frame = (yptr, cptr, len(y), len(c), width, height, ys, cs_stride)
     emu.write(DESC, struct.pack("<8I", *frame))
     def transform(r, g, b):
         return (r, g, b) if grade == "identity" else (b, min(r, g), r)
     table = bytes(round(v * 255/16) for b in range(17) for g in range(17) for r in range(17)
                   for v in transform(r, g, b))
     emu.write(TABLE, table)
-    assert emu.call_thumb(entries["apply_lut17_nv16_full601"], (TABLE, len(table), DESC)).r0 == 1
+    assert emu.call_thumb(entries["apply_lut17_nv16_full601"], (TABLE, len(table), DESC), max_insns=1_000_000).r0 == 1
     actual_y, actual_c = emu.read(yptr, len(y)), emu.read(cptr, len(c))
-    assert actual_y[4:6] == y[4:6] and actual_c[4:7] == c[4:7]
+    for row in range(height-1):
+        for plane, original, stride in ((actual_y, y, ys), (actual_c, c, cs_stride)):
+            pad = slice(row*stride+width, (row+1)*stride)
+            assert plane[pad] == original[pad]
     if grade == "identity":
         assert (actual_y, actual_c) == (y,c)
-        return
+        return 0
     # Independent floating-point BT.601 conversion and a two-pixel chroma average.
-    for iy, ic in ((0,0), (2,2), (6,7), (8,9)):
+    for row, x in ((r, x) for r in range(height) for x in range(0, width, 2)):
+        iy, ic = row*ys+x, row*cs_stride+x
         cs = []
         for j in (0,1):
             yy, cb, cr = y[iy+j], c[ic]-128, c[ic+1]-128
@@ -141,6 +173,8 @@ def test_full601_nv16_candidate(thumb, grade):
             cs.append((128 + (b-lum)/1.772, 128 + (r-lum)/1.402))
         for k in (0,1):
             assert abs(actual_c[ic+k] - (cs[0][k]+cs[1][k])/2) <= 2
+    return sum(a != b for a,b in zip(y+c, actual_y+actual_c, strict=True))
+
 
 
 @pytest.mark.parametrize("frame", [

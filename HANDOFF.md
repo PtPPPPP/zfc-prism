@@ -1,12 +1,144 @@
 # `zfc-prism` 开发交接文档（面向原生 Ubuntu 接续开发）
 
-## 当前接续点（2026-12-11 22:33 CST）
+**2026-12-14 21:50 CST · M8 v2 首次真机实拍通过（DSC_7947 / DSC_7948）**　64 GB 测试卡装入 [M8-v2.wlcp](outputs/phase4/m8-v2/M8-v2.wlcp)（SHA-256 `61e802ba...`）后完成双拍，屏显 `WL B33 F4 S2 C01 ER 4D381008 P4 T2`，双日志与原片只读归档于 `outputs/phase4/camera-baseline/m8-v2-r1-20261214/`。`read_m8.py` 退出 0：首张 M `DSC_7947`（4176×2784）`0/11,136` 错误、`jpeg_mae=0.296`、`mae_against_source=10.736`、`codec_valid=1/status=0/bytes=3,293,330`、Pool 8 `2->1->2` 平衡；全帧 `2,643.8 ms`（余量 `836.1 ms`），696 条带揭示多出的 ~0.64 s 为全帧均匀 RTOS 抢占而非单点阻塞；第 2 张 `DSC_7948` 干净透传并实测到 `event_bits=3` 与 Pool 8 `free=1/reclaim=2`。同日已完成 Liveview `LVIIP`/`LVMIPU` 构造链测试（[test_photo_isp.py](tests/test_photo_isp.py)）与 Adobe `.cube` -> `NV65` 编译器（[nv65_table.py](tools/nv65_table.py)）。
+
+**[2026-12-12 20:14 CST · Phase 4 离线决策](docs/PHASE4-SCALE-AND-SIMD-EVAL.md)**　推荐 M 主图先核实路径、池 1 和等待预算，L 专用池次之。原厂启动禁止 CP10/11，直接使用 NEON/VFP 不安全。无新包、无实卡操作，等机主选择目标。
+
+**[2026-12-12 20:01 CST · DMA640 v3 实拍 DSC_7912](docs/DMA640-V3-HARDWARE-7912.md)**　首张真实青橙 640×424 预览验证通过，ER 64030001，双日志一致。实测 60.980 ms，L 线性外推 4.534 s。保留 LDMIA，未启用别名。测试卡已卸载。
+ 
+**2026-12-12 19:57 CST · DMA640 v3 已批准并部署至 64 GB 5AD1-6B03**　直接回读及只读重挂验证一致，已卸载。基线 602 张。回卡用 /usr/bin/python3 outputs/phase3/dma640-v3/deployment-20261212-195601-Bfdb/collect.py。待实拍，以下为历史记录。
+
+**2026-12-12 19:38 CST**　[DMA640 v3 待审核](docs/PHASE3-DMA640-V3-PLAN.md)　4 行 LDMIA 暂存接原 nv65.S。离线 475 项通过，v3 五次 QEMU 通过。审核包位于 outputs/phase3/dma640-v3/。未装卡，尚无实机测速。获批后按 [单张清单](docs/DMA640-V3-CHECKLIST.md) 取原片与双日志。
+
+**[2026-12-12 19:24 CST · DMA640 v2 实机 DSC_7911](docs/DMA640-V2-HARDWARE-7911.md)**　ER 64020001，640×424 彩条 8,480/8,480 位置无异常。三项探针完成，B 源比私有区慢 38.56 倍，优先验证对齐宽读取。以下为此前记录。
+
+**[2026-12-12 19:19 CST · DMA640 v2 已获批装卡](outputs/phase3/dma640-v2/deployment-20261212-191855/verified.json)**　仅 64 GB 5AD1-6B03，直接及只读重挂回读一致，已卸载。旧文件保留为 DMA640.V1 和 WL.D1。待新原片与双日志，回卡时用同目录 collect.py 归档，查 flags 和 completed。尚未验证实机彩条可见性。下文为历史记录。
+
+**[2026-12-12 19:15 CST · DMA640 v2 待审核](docs/PHASE3-DMA640-V2-PLAN.md)**　原有 345 项与 20 次冷启动、新增 65 项与 5 次冷启动均通过。仅在私有区生成 640×424 彩条，三项探针共 20 ms，保留 80 ms 全局回退。批准后才可部署，须先隔离 v1 日志。使用 tools/read_dma640_v2.py 核验。 以下为此前记录。
+
+**[2026-12-12 19:02 CST · DMA640 首拍](docs/DMA640-HARDWARE-7910.md)**　ER 64000003，128/424 行，累计 81,945 µs。验片支持原图回退。未执行最终 Clean，未发布目标，DMA 可见性未判定。以下为历史记录。
+
+**[2026-12-12 18:58 CST · DMA640 已批准并装卡](outputs/phase3/dma640/deployment-20261212-185703/verified.json)**　仅 64 GB 测试卡 5AD1-6B03。直接回读和只读重挂校验一致，已安全卸载。三次 v3 归档已核对。旧日志保留为 WL.V3 和 LBCPU.V3。待原片、屏显和新日志，使用 tools/collect_dma640.py 与装卡前 600 张清单对照。硬件 DMA 可见性待实拍。下文保留审核时记录。
+
+**[2026-12-12 18:53 CST · v3 真机 3/3 已归档](docs/CPU640-V3-HARDWARE.md)**　21/21 组完整，无超时，签名一致。照片切片 L 外推中位数 65³ 为 3.011 秒、33³ 为 3.760 秒，最慢分别 3.665 和 4.533 秒。DMA640 仍待机主审核，未写卡。下文为历史记录。
+
+**[2026-12-12 18:51 CST · v3 真机 2/3](outputs/phase3/camera-baseline/cpu640-v3-20261212-1851/result.json)**　ER 6B030000 P4 T2，双日志一致，7/7 完成且签名通过。65³ 照片切片仍为 2,797 µs，33³ 从 3,285 增至 4,211 µs（+28.2%）。待第 3 次冷启动，DMA640 未装卡。
+
+**2026-12-12 18:48 CST · [DMA640 离线审核](docs/PHASE3-DMA640-PLAN.md)**　基线 309 项及 16 次冷启动通过，新增 36 项及 4 次 QEMU 冷启动通过。仅一次 640×424 任务，80 ms 预算。未写卡。v3 仍只有 18:28 一次实机归档，待另外两次冷启动及机主审核。真机 JPEG 可见性未验证。
+
+**2026-12-12 18:28 CST · [v3 首次真机对照](docs/CPU640-V3-HARDWARE.md)**　ER 6B030000，七组完整。实拍切片 65³ / 33³ 分别 2,797 / 3,285 µs，L 外推 3.011 / 3.536 秒。优先复测 65³，规格未锁定。下文为此前记录。
+
+
+**2026-12-12 18:26 CST 装卡更新**　机主授权将审核版 CPU640 v3 写入 64 GB exFAT 卡 5AD1-6B03。直接读回和只读重挂核对一致，已卸载。下文待审核状态为装卡前记录。待首次实机测试，使用新生成的 ZFC/LBCPU.BIN 和 ZFC/WL.LOG。
+
+v2 备份在 outputs/phase3/camera-baseline/cpu640-before-v3-20261212-182630。卡上旧结果改名 WL.V2 和 LBCPU.V2。解读本轮使用 tools/read_lut_v3.py LBCPU.BIN --log WL.LOG --hardware。
+
+
+## 2026-12-12 16:38 CST · CPU640 v3 待审核
+
+[七组基准与判定](docs/PHASE3-LUT33-BENCHMARK.md)。原图拷贝及两种表各三组，统一 160×120，独立子预算与累计 100 ms。选择 33³ 硬截断参加对照。全量 309 项无跳过，原 6 次、v2 5 次、v3 5 次 QEMU 冷启动通过。未写卡，未确认 v3 真机耗时与最终规格。
+
+outputs/phase3/lut-bench-v3/CPU640-v3-review.zip 共 717,113 B，SHA-256 0e99166a988660ce9f8aebe55107e3296a6b5c7cf3d8e661864c354e10e9fa17。模块 1,289,648 B，SHA-256 800f14173ecd4fead682fce6c9d9e522338f4a0973a7af408d4575956ddd043a。待审核后独立卡采集。用 tools/read_lut_v3.py LBCPU.BIN --log WL.LOG --hardware；画质复核后才声明 --visual-33 pass 或 --better-65。
+
+
+## 2026-12-12 16:17 CST · CPU640 v2 首次真机回读
+
+[实机结果与边界](docs/CPU640-V2-HARDWARE.md)。ER 6F20004A，exFAT 双日志校验通过。随机输入每像素耗时为平滑的 5.54 / 5.70 倍，640 平滑仅生成 288 行。建议优先比较 33³。时钟频率、内存属性与 DMA 仍未确认。下文为此前记录。
+
+
+## 历史记录（2026-12-12 16:14 CST）
+
+机主已授权在 64 GB exFAT 卷 5AD1-6B03 上安装 [CPU640 v2](docs/CPU640-V2-REVIEW.md)。审核快照在 outputs/phase3/lut-bench-v2/CPU640-v2-review.zip。卡上 ZFC/WL.PAT 1,102,576 B，直接读回及只读重挂逐字节相符，SHA-256 0f408f30ab692381ef970ef6edb8d26068b9c73206e74f6bfb7ed2bbc86c4120。已卸载。
+
+旧卡包与 S=05 归档于 outputs/phase3/camera-baseline/cpu640-before-v2-1614。旧模块读回正确，该次加载 CRC 拒绝原因未定。待机主记录本次 WL、ER，归档 ZFC 两份日志后运行 tools/read_lut_v2.py LBCPU.BIN --log WL.LOG。仅能取到摘要时用同一脚本读 WL.LOG。未取得 v2 实机结果。
+
+
+## 历史记录（2026-12-12 15:57 CST）
+
+64 GB 卡实机 CPU640 首次运行，WL B1B F4 S2 C01 ER 6F000004 P4 T2。WL.LOG 为 S=01，无 LBCPU.BIN。处理块后触及软件预算，无法得出纯处理时长。归档 outputs/phase3/camera-baseline/cpu640-20261212-1557。建议保持原预算，分开记录准备耗时、处理耗时与完成行数。
+
+## 历史记录（2026-12-12 15:55 CST）
+
+32 GB 卡在机内未挂载，改用机主指定的 64 GB exFAT 卡（5AD1-6B03）。卡上原无 ZFC 目录。保留原文件系统与照片，仅新增 ZFC/WL.PAT。同步后直接读回 1,100,792 B，与 CPU640 审核包一致。待空闲进固件版本页一次，记录 WL、ER，检查本轮 ZFC/LBCPU.BIN、WL.LOG。
+
+## 历史记录（2026-12-12 14:29 CST）
+
+32 GB 卡在相机上无法访问或格式化，WL B0A F0 S0 C00，ER 00000000 P0 T0。文件系统未挂载，未产生 CPU640 计时。电脑只读复核文件系统与模块哈希通过，无 WL.LOG 和 LBCPU.BIN，已卸载。先用已知正常卡验证机身挂载，保留 JP5 原卡。
+
+## 历史记录（2026-12-12 14:24 CST）
+
+机主选择 CPU640。独立 32 GB 测试卡（5C19-1C12）仅放置 ZFC/WL.PAT，1,100,792 B，卸载后只读重挂，逐字节一致，已卸载。SHA-256 `998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254`。未改 JP5 卡。
+待首次真机计时。空闲时进入固件版本页一次，记录 WL、ER，再取回本轮 ZFC/LBCPU.BIN 和 WL.LOG。下一轮开机前分别归档。见[测速流程](docs/PHASE3-LUT-BENCHMARK.md)。
+
+## 历史记录（2026-12-12 13:57 CST）
+
+[CPU640 与 NV65](docs/PHASE3-LUT-BENCHMARK.md)。稳态 29.00 次/像素，实机耗时未知。旧版 71 项和 6 次冷启动保持通过，另 23 项和独立基准 QEMU 默认三语超时路径、控制时钟成功路径通过。隔离产物 `outputs/phase3/lut-bench/review-only/CPU640.wlcp`，1,100,792 B，SHA-256 `998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254`。
+等待用户审核，未部署、未改第五版。只计私有合成 CPU 与 Clean，不接 DMA。暂缓大图池与原地改写，后续按实机 CPU 时间和独立小图 DMA 证据再决策。核验本次记录用 `.venv/bin/python tools/read_lut_bench.py <文件>`。
+
+## 历史记录（2026-12-12 13:38 CST）
+
+[离线副本实验](docs/PHASE3-MEDIA.md#jpeg-独立副本实验)通过 71 项定向测试和 6 次冷启动。模拟器中一次准备可供三次提交，未写原图。离线模块没有相机回调，未装卡。JP5 保持原样。
+[模拟内存记录](docs/ZFC-C181-ADDRESS-MAP.md#jpeg-内存映射与分配边界)显示 L 双平面连续副本 39.42 MiB，超过两个通用池各自的总容量。M 两种假设跨度仅在空闲 QEMU 中验证分配。下一步优先查专用图像缓冲的申请、同步和归还，评估小尺寸处理预算。勿把模拟器的缓存属性、指令数当作真机数据。
+
+## 历史记录（2026-12-12 13:27 CST）
+
+第五版[色卡回传](outputs/phase3/camera-baseline/observer-v5-7909/profile.json)通过原阈值，支持本次 JPEG L 全范围 8 位 NV16，无需补拍。37 项定向测试通过。卡未改动。
+主图准备发生在提交循环外。模拟事件下同一任务可多次提交，0x42181803 可提前通知。见[地址与生命周期](docs/ZFC-C181-ADDRESS-MAP.md#jpeg-双路径与第三版机内观测)。下一步确认原厂缓存同步、平面所有权和占用时段。BT.601 仍为离线假设，不能据此直接写相机缓冲区。
+
+## 历史记录（2026-12-12 13:21 CST）
+
+[第五版实机回传](outputs/phase3/camera-baseline/observer-v5-7908/profile.json)已归档。DSC_7908.JPG 亮度全范围，排列支持 CbCr 4:2:2，色度范围差距仅 0.455，未通过 1.5 判据。不要调低门槛。既有 ARM LUT 在样本副本上的两组测试通过。
+仍用第五版，下一次单拍 [JP5 色卡](tools/jp5-chart.html)。将新 JP5_01.BIN 和原始 JPEG 单独归档，用 tools/check_photo_samples.py 核对。继续调查帧生命周期、DMA 缓存同步及取景路径。
+
+## 历史记录（2026-12-12 13:17 CST）
+
+已将[第五版](outputs/phase3/photo-observer-v5/ZFC-JPEG-observer-v5.zip)写入原卡、同步、回读并卸载。2192 B，SHA-256 `2473c99ba768bf9a59b828d994ecef2bce7b1a47ed7016fdcb0feecb849ed827`。65 项定向测试及六次合成输入冷启动通过。照片与旧日志保持原样。
+待真机同次开机单拍，按[第五版操作](docs/PHASE3-MEDIA.md#jpeg-参数诊断卡)收集 JP5_01.BIN 和对应原始 JPEG。先归档再执行 `.venv/bin/python tools/check_photo_samples.py JP5_01.BIN DSC_xxxx.JPG`。第五版每次开机只采第一张符合条件的主图，换次开机会重用文件名。未确认 DMA 时序，禁止据此直接写图像。
+
+## 历史记录（2026-12-12 13:06 CST）
+
+第四版实机 4A4E090B。JP4_0B.BIN 与 DSC_7907.JPG 已归档并严格解析。四组输入和 IMPJPGCO 的八个参数字段全部配对，另有三次 EXIF 宽度读取。四组复用同一描述符，不能按指针单独去重。[配对报告](outputs/phase3/camera-baseline/observer-v4-7907/verified-pairs.json) · [状态说明](docs/PHASE3-MEDIA.md#第四版实机结果与屏幕字段)
+
+无需重复本轮试拍。下一步仍需核对像素内存格式、范围及 CPU/DMA 的使用时间，不能将参数准备间隔当成安全写入窗口。当前卡只观察参数，不修改图像。
+
+## 历史记录（2026-12-12 13:02 CST）
+
+第三版三张 JPEG 对应屏显 4A360815。JP3_15.BIN 头为零条，内容比对失败。仅将 21 条恢复记录视作候选，见[原始坐标与双路径](docs/ZFC-C181-ADDRESS-MAP.md#jpeg-双路径与第三版机内观测)。第四版加入 IMPJPGCO 参数准备观测，已授权写卡并正常卸载。待同次开机先看版本页、退出单拍一张、再看版本页，回传 JP4_*.BIN、WL/ER 和原片。[操作与校验](docs/PHASE3-MEDIA.md#jpeg-参数诊断卡)
+
+## 历史记录（2026-12-12 12:52 CST）
+
+第三版首轮实机屏显 4A300900，JP3_00.BIN 是完整零记录。DSC_7903.JPG 和文件已存入 outputs/phase3/camera-baseline/observer-v3-7903/。本轮只验证了实机空文件导出。B0F 无法证明曝光时卡包已就绪。沿用第三版，在同一次开机先确认版本页、退出拍摄、再进页，比较 ER。见[同次开机对照](docs/PHASE3-MEDIA.md#jpeg-参数诊断卡)。
+
+## 历史记录（2026-12-12 12:48 CST）
+
+第二版实机 ER 4A320407，卡上 JPGOBS.BIN 却只有 16 B、零条事件。原件归档于 outputs/phase3/camera-baseline/observer-v2-7902/。机主同次开机多次进版本页，未证实缺失原因。第三版经授权写入并核回 3,936 B，SHA-256 `9b8c3b22070ee7789b634d9a2652b127346c9d21e0b5630c597cf04c50189e15`。已正常卸载。
+
+待机主单拍一张并进版本页一次，读取最新 JPEG、屏幕 WL / ER 及所有 JP3_*.BIN。保留的 JPGOBS.BIN 属于上轮。第三版尚无实机结果。[读回判据](docs/PHASE3-MEDIA.md#jpeg-参数诊断卡) · [第三版](outputs/phase3/photo-observer-v3/ZFC-JPEG-observer-v3.zip)
+
+## 历史记录（2026-12-12 12:39 CST）
+
+首版卡上 WL.LOG 为 S=01，机主确认拍摄后进了版本页，未见 JPGOBS.BIN。首版零条目会直接返回，暂不能定位原因。原片 DSC_7901.JPG 与日志已归档 outputs/phase3/camera-baseline/observer-v1/。第二版已获授权替换卡上 ZFC/WL.PAT，读回 2,332 B，SHA-256 `c8acd659e4d284e924de785b3b9bf0fdc04c89c86c850d34b808d5fba50cf1b7`。[第二版说明](docs/PHASE3-MEDIA.md#第二版-jpo2) · [测试包](outputs/phase3/photo-observer-v2/ZFC-JPEG-observer-v2.zip)
+
+下一步核对机主第二次试拍的 ER 状态照片、JPGOBS.BIN、原片及日志。旧 WL.LOG 保留在卡上，单凭内容不能证明第二版已运行。第二版只验证到模拟三层，未实机验收。
+
+## 历史记录（2026-12-12 12:26 CST）
+
+第一份 JPEG 参数诊断卡已完成三层离线验证。[单文件压缩包](outputs/phase3/photo-observer/ZFC-JPEG-observer.zip)只含 `ZFC/WL.PAT`，1,868 B，SHA-256 `c23ea408d10bac8d800d90b625a0f4aec77729a54558fde986fd78490d971109`。不要使用旧的 outputs/card 目录。只记录参数，不读写像素。打开固件版本页会导出 `ZFC/JPGOBS.BIN`，无需升级。
+
+下一步由机主在 C 1.81 已装指定常驻的机身做一次单张 JPEG 试拍。详见[操作与回传](docs/PHASE3-MEDIA.md#jpeg-参数诊断卡)。[五次冷启动](../zfc-qemu/.local/photo-observer-e8vfa70c/summary.json)使用合成参数和原厂菜单，未模拟物理快门或硬件编码完成。诊断卡没有 LUT 处理，现有照片 LUT 实验模块仍未发布。
+
+## 2026-12-12 12:16 CST · 上游复用与既有台架
+
+机主指定优先复用 [PuzzleFF/zfc-patchkit](https://github.com/PuzzleFF/zfc-patchkit/tree/35983cf8d19f0e99e2258b5f181f94a641593203)。画幅采集、菜单、遮罩、斑马纹和录像参数先查[配方对照表](docs/ZFC-C181-ADDRESS-MAP.md#patchkit-v2)。原厂及归档常驻文件各匹配 48/48 个窗口。上游方案构建整份 EG，本项目继续使用已刷常驻和 SD 模块。下文旧清单中的重复定位任务以对照表为准。
+
+照片优先查 P3/W2 中的采集、宽高及回放处理，核对能否关联到同一个 IMPJPGEN 请求。P2 的快门声和 P8 的取景遮罩各有独立用途。暂未找到能替代机内图像平面观测的上游证据。未构建或发布新卡。
 
 按机主要求转入照片 LUT（M2）。录像 M1.1 保留未验项。机主目前无需重录或换卡。
 
 - **录像输入与回放**。Z fc C 1.81 原片 ZFC_7900.MP4 为 336 帧，时长 11.2112 秒。原厂封装器单包提交和每 8 包批量提交均记录 336 次样本表更新；容量拒绝时零次。[逐样本记录](outputs/phase3/movie-observer/87710b19dd0c10fa6773a4803788e584ca1cced3184d449bdbf6b207e7a25a72/sample-replay.json)
 - **录像离线验证边界**。QEMU 台架延迟一个样本后，第 169、170 帧分别记录零次、两次。完整原厂系统挂载虚拟卡，两次服务命令间隔 12.053301 客体秒，样本提交为零，卡内容前后相同。尚缺从 REC 到关闭文件的独立事件记录。命令及输入说明见[录像验证](docs/PHASE3-MEDIA.md#336-帧原片的样本回调验证2026-12-11-2208-cst)，本地保留了[窗口报告](../zfc-qemu/.local/movie-callbacks-t4s8oev5/summary.json)和[整机报告](../zfc-qemu/.local/movie-service-7bsxu6xa/summary.json)。
-- **照片 LUT**。16,248 B 实验模块在虚拟卡中读取 17³ 色表。QEMU 用原厂参数函数配置 8×4 合成双平面，显式调用模块后恒等表改变 0 字节，非线性表改变 64 个分量字节，最大误差 1。模块没有注册到快门或 JPEG 回调。完整原厂系统在 JPEG 设备的第一笔配置写入即报告未建模，无法取得编码结果。M2.1/.2/.3 仍开放，默认卡目录仍是既有陀螺仪模块。[复跑与阻塞证据](docs/PHASE3-MEDIA.md#照片-lut-虚拟卡与-jpeg-设备边界) · [同版卡包的定向测试](outputs/phase3/photo-lut/integration-check.xml)
+- **照片 LUT**。16,248 B 实验模块通过 45 项定向测试和三语菜单回归。QEMU 用 8×4 合成平面，台架显式调用模块，执行原厂配置和启动函数。主机 FFmpeg 编码后经客体文件接口写入虚拟卡。恒等与缺表成片逐字节相同，非线性表改变全部 64 个输入分量字节。[验证索引](../zfc-qemu/.local/photo-worker-0ur_vt4m/evidence.json) · [读回结果](../zfc-qemu/.local/photo-worker-0ur_vt4m/summary.json) · [复跑命令](docs/PHASE3-MEDIA.md#照片-lut-虚拟卡与-jpeg-设备边界)
+- **接入限制**。原厂消息 0x42181C01 在模拟事件下可对同一平面重复编码，参数准备只执行一次。采集应按请求区分首次提交与重试。仍缺同一请求的真实像素格式、可写时段和缓存同步证据。应先验证只读采集，再考虑改写相机图像。未注册拍照回调，未验证快门到原厂成片。M2.1/.2/.3 仍开放，默认卡目录仍是 784 B 陀螺仪模块。
 
 > **目标机型**：Nikon Z fc（固件 **C 1.81** / EXPEED 6）  
 > **最终产品目标**：① 松下/索尼风格机内 3D LUT 直出与 MIPU 实时预览（`photo-lut` / `.YF4`）；② 解锁机身硬件能力（4K/1080p 码率、录制时长、对焦与取景 HUD，及在确认硬件支持前提下的 Gyroflow IMU 嵌入）；③ 全流程基于 **`WLCP` v2 常驻 Loader + SD 卡动态加载（拔卡回退原厂）** 与 **无真机三层验证闭环**。
@@ -206,3 +338,36 @@ Phase 3B 的 `WLCP` v2 卡模块 `src/zfc_prism/loader/gyro_card.py`（`install_
 ### 2026-12-11 22:08 CST · 原厂逐样本回调回放
 
 C 1.81 的 0x10449D06 在单包和批量路径均对桌面原片的 336 个视频样本各命中一次；QEMU 逐帧窗口能检出保持总数的 169/170 帧错配。完整原厂系统在虚拟卡挂载后接受了服务命令 2、3，间隔 12.05 秒，未触发样本提交或生成文件。M1.1 仍缺真实录像开始、逐帧与关闭边界，当前没有通过部署门禁的录像采集卡。[复现方法](docs/PHASE3-MEDIA.md)
+
+### 2026-12-12 · Phase 4.1 只读主图探针待审
+
+[审核报告](docs/PHASE4-ML-PROBE-PLAN.md) · [M → L 清单](docs/PROBE-ML-CHECKLIST.md)。PROBE-ML.wlcp 6,416 B，SHA-256 `32c9f2c7a2aff01fdd34638e946828d6232684a12d3e5d24dde041ae99152426`。隔离完整测试 496 通过，新增 5 次 QEMU 冷启动通过。包在 outputs/phase4/probe-ml/，未部署。
+池 8/9 在配置 2 下都为 0x14422，未见别名。硬件启动异步，任务函数等待并可能重试，异常归还未获保证。只采集元数据，首次非空版本页导出 PRBML.BIN 和 WL.LOG。暂缓池 1 大块，禁止原地和 VFP/NEON。
+
+### 2026-12-12 · PROBE-ML 已批准并装卡
+[回读证据](outputs/phase4/probe-ml/deployment-20261212-204110-ksmy/verified.json) · [上游等待补查](outputs/phase4/probe-ml/deployment-20261212-204110-ksmy/UPSTREAM.md)。仅 5AD1-6B03，已安全卸载。回卡用同目录 dcim-before.json 差分，归档两张原片和 PRBML.BIN、WL.LOG，再执行 tools/read_probe_ml.py。1801 同步路径传入 5000，超时会释放任务描述符。1802 默认 1000，非本 Hook。尚未收到 M/L 实拍。
+
+### 2026-12-12 · PROBE-ML 已回卡，部分解码
+
+[实拍报告](docs/PHASE4-ML-PROBE-CAPTURE.md)。ER 4D4C0008，卡已卸载，新增两 M 一 L。双日志不满足完整校验，L 主图记录全零。M 受约束恢复，4224 双步幅、UV 间距 20668416 B，池 1 装不下原间距，池 8/9 各闲两块。先解决导出可靠性，未改模块。
+
+### 2026-12-12 · M8 v1 待审核，未装卡
+
+[审核报告](docs/PHASE4-M8-V1-PLAN.md) · [操作清单](docs/M8-V1-CHECKLIST.md)。独立包 outputs/phase4/m8-v1/M8-v1-review.zip，WLCP 1,358,180 B，SHA-256 `e380724817f0e0875547831fd7ffd7c21a70009d8deca098fa3eec7ff7589a9b`。515 项通过，6 次新包 QEMU 冷启动及 18 组旧回归。新日志 M8.BIN 和 WL.LOG，使用 tools/read_m8.py。只处理同步 1801 的首个 M 候选，L 只读。提交丢失终态不能提前归还，归还锁忙进入待还。短于 3.5 s 的软件检查不保证任意抢占下的硬实时性。实拍须另行审核。
+
+### 2026-12-12 21:37 CST · M8 v1 已部署，首轮待回卡
+
+[回读证据](outputs/phase4/m8-v1/deployment-20261212-213730-Sypt/verified.json)。仅 5AD1-6B03，已卸载。旧文件改名 WL.PML、PRBML.OLD、WL.PMP。按同目录 dcim-before.json 对比路径，归档首轮 M、L 原片与 ZFC/M8.BIN、WL.LOG，运行 tools/read_m8.py。首轮耗时、借还、日志完整性与成片验收通过后方可第二轮快拍。
+
+### 2026-12-12 · [M8 v1 实拍首轮验收](docs/PHASE4-M8-V1-ROUND1.md)
+DSC_7916 的 M 青橙通过，DSC_7917 的 L 原色透传。池 8 已还，日志无异常零行。4D388008 为本次结果极性误报，v1 的成功码同样不能单独采信。
+第二轮限同卡冷启动快速双拍 M，第一张才有处理资格。回卡先核对原片和双日志。原版解析器的 MPO 首帧读取和状态 8 诊断方法见报告。未重打包。
+
+### 2026-12-12 · [M8 v1 第二轮已验收](docs/PHASE4-M8-V1-ROUND2.md)
+7919 青橙、7920 原色。7918 提前 85.37 s，无本轮配套事件。两次编码未重叠。首张错误极性不改变准入，模拟换源及同源均只借还一次。
+[下一版方案](docs/PHASE4-M8-V2-PLAN.md) 尚未实现或装卡。先修状态有效位与极性，再补第二张配置和探针计时证据。保留 65³、3.48 s 提前截止与 L 只读。
+
+### 2026-12-12 · [M8 v2 待审核](docs/PHASE4-M8-V2-REVIEW.md)
+outputs/phase4/m8-v2/M8-v2-review.zip 与 .sha256 已核对，未装卡。529 项通过，既有 18 项回归及 v2 七次 QEMU 冷启动通过。新版本只认可匹配完成后的有效零状态、非零长度与完整事件链。
+M8.BIN 104448 B，M82 文本保留前两张主图。tools/read_m8.py --photos 支持 MPO 配对并保留旧版状态。每次开机仍只尝试首个 M，L 只读。
+两轮 v1 不足以区分降频、争用和抢占。等亮度候选仅在 outputs/phase4/m8-v2/lab 离线运行，不得装卡。后续部署需另行批准。

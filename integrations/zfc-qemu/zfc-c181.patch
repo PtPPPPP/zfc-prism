@@ -1,5 +1,5 @@
 diff --git a/qemu/nikon-z30-display.c b/qemu/nikon-z30-display.c
-index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1b1a7015b 100644
+index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..34070e8d65c27ed7501aca380ff3356a762dcddd 100644
 --- a/qemu/nikon-z30-display.c
 +++ b/qemu/nikon-z30-display.c
 @@ -112,6 +112,13 @@ typedef struct Z30LabState {
@@ -16,7 +16,18 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
      uint32_t peripheral_dma_regs[2][8][4];
      uint32_t sequence_regs[11][15];
      uint32_t sequence_active[11][15];
-@@ -475,7 +482,8 @@ static bool z30_setup_access(Z30LabState *s, hwaddr addr, unsigned size,
+@@ -163,6 +170,10 @@ typedef struct Z30LabState {
+     uint32_t image_transfer_selected;
+     uint32_t image_unit_config[0x6a0 / 4];
+     uint16_t image_unit_lut[0x6000 / 4];
++    bool jpeg_input_test;
++    uint8_t jpeg_config[0x500];
++    uint32_t jpeg_fields;
++    unsigned jpeg_submissions;
+     uint32_t image_output_config[8][2];
+     uint32_t image_command_lists[2][64];
+     uint32_t image_processor_config[2][0x10000 / 4];
+@@ -475,7 +486,8 @@ static bool z30_setup_access(Z30LabState *s, hwaddr addr, unsigned size,
  {
      unsigned off = addr - 0x04280000;
      unsigned i = off / 4;
@@ -26,7 +37,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
          (s->recovery_profile && off >= 0x64 && off <= 0x70) || /* 101f2538 indexed configuration */
          (off >= 0x78 && off <= 0x88) || (off >= 0x1000 && off <= 0x1014) ||
          off == 0x1024 || (off >= 0x1138 && off <= 0x114c) ||
-@@ -504,7 +512,7 @@ static bool z30_setup_access(Z30LabState *s, hwaddr addr, unsigned size,
+@@ -504,7 +516,7 @@ static bool z30_setup_access(Z30LabState *s, hwaddr addr, unsigned size,
          }
          if (s->recovery_profile && (off == 0x7004 || off == 0x7008)) { z30_clock_irq(s); }
      } else {
@@ -35,7 +46,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
              !(s->recovery_profile && (off == 0x7008 || off == 0x700c))) { return false; }
          *value = s->setup_regs[i];
      }
-@@ -2163,6 +2171,87 @@ static void z30_i2c_irq(Z30LabState *s, unsigned ch)
+@@ -2163,6 +2175,87 @@ static void z30_i2c_irq(Z30LabState *s, unsigned ch)
                  (s->i2c_regs[ch][4] & ~s->i2c_regs[ch][8] & 0x2ff) != 0);
  }
  
@@ -123,7 +134,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
  static void z30_i2c_complete(void *opaque)
  {
      Z30LabState *s = opaque;
-@@ -2172,8 +2261,11 @@ static void z30_i2c_complete(void *opaque)
+@@ -2172,8 +2265,11 @@ static void z30_i2c_complete(void *opaque)
          if (s->i2c_deadline[ch] > now) { next = MIN(next, s->i2c_deadline[ch]); continue; }
          s->i2c_pending[ch] = false;
          s->i2c_regs[ch][1] &= ~0x100U;
@@ -137,7 +148,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
          s->i2c_regs[ch][4] |= 4;
          z30_i2c_irq(s, ch);
          fprintf(stderr, "Z30_I2C_NACK ch=%u address=0x%x tx_count=%u irq=%u\n",
-@@ -2191,7 +2283,7 @@ static void z30_i2c_complete(void *opaque)
+@@ -2191,7 +2287,7 @@ static void z30_i2c_complete(void *opaque)
  
  /* Register-compatible I2C hypothesis from original 10109afc..d4c and the
   * primary xiicps_hw.h definitions (phase7/evidence). Nikon channel 3 additionally
@@ -146,7 +157,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
  static bool z30_i2c_access(Z30LabState *s, hwaddr addr, unsigned size,
                            bool write, uint64_t *value)
  {
-@@ -2208,7 +2300,10 @@ static bool z30_i2c_access(Z30LabState *s, hwaddr addr, unsigned size,
+@@ -2208,7 +2304,10 @@ static bool z30_i2c_access(Z30LabState *s, hwaddr addr, unsigned size,
          if (i == 1 || i == 8 || (*value & ~(uint64_t)mask)) { return false; }
          if (i == 0) {
              if (*value & 0x40) {
@@ -158,7 +169,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
                  s->i2c_pending[ch] = false;
              }
              r[0] = *value & ~0x40U;
-@@ -2234,8 +2329,17 @@ static bool z30_i2c_access(Z30LabState *s, hwaddr addr, unsigned size,
+@@ -2234,8 +2333,17 @@ static bool z30_i2c_access(Z30LabState *s, hwaddr addr, unsigned size,
          else { r[i] = *value; }
          z30_i2c_irq(s, ch);
      } else {
@@ -178,7 +189,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
      }
      z30_mmio_trace(addr, size, write, *value);
      return true;
-@@ -2300,7 +2404,7 @@ static bool z30_copy_access(Z30LabState *s, hwaddr addr, unsigned size,
+@@ -2300,7 +2408,7 @@ static bool z30_copy_access(Z30LabState *s, hwaddr addr, unsigned size,
          if (i == 6 && (*value & 3) == 3 && !(s->copy_regs[ch][6] & 1)) {
              uint32_t *r = s->copy_regs[ch];
              uint64_t len = (uint64_t)r[0] + 1;
@@ -187,7 +198,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
                               z30_copy_ram_range(r[1], len);
              if (r[3] != 0x30f00 || r[4] != 0x30f00 || r[5] != 0 ||
                  !source_ok || !z30_copy_ram_range(r[2], len)) {
-@@ -2381,7 +2485,7 @@ static void z30_graphics_capture_memory(const char *prefix, unsigned reg,
+@@ -2381,7 +2489,7 @@ static void z30_graphics_capture_memory(const char *prefix, unsigned reg,
      if (z30_display_ram_range(addr,length)) { limit = (uint64_t)addr+length; }
      else if (addr >= 0xb045f200 && addr < 0xb3ccb400) { limit = 0xb3ccb400; }
      else if (addr >= 0xd2d00000 && addr < 0xdb53b000) { limit = 0xdb53b000; }
@@ -196,7 +207,113 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
      else { return; }
      length = MIN(MIN(length, limit - addr), 0x800000);
      if (!length) { return; }
-@@ -3181,7 +3285,7 @@ static uint64_t z30_unknown_read(void *opaque, hwaddr addr, unsigned size)
+@@ -3134,11 +3242,105 @@ static bool z30_recovery_config_access(Z30LabState *s, hwaddr addr, unsigned siz
+     return false;
+ }
+ 
++/*
++ * C 1.81 IMPJPGEN diagnostic. The explicit test profile observes the input
++ * planes at the second channel start. It never raises a completion interrupt
++ * or fabricates a compressed size. Only fixture mode 1 is interpreted as NV16.
++ */
++static bool z30_jpeg_snapshot(Z30LabState *s)
++{
++    const uint8_t *r = s->jpeg_config;
++    uint32_t ys = ldl_le_p(r + 0x410), cs = ldl_le_p(r + 0x414);
++    uint32_t w = ldl_le_p(r + 0x418), h = ldl_le_p(r + 0x41c);
++    uint32_t ya = ldl_le_p(r + 0x430), ca = ldl_le_p(r + 0x434);
++    const char *dir = getenv("Z30_FRAME_DIR");
++    if (!dir || s->jpeg_fields != 0x3f || r[0] != 1 || !(r[1] & 1) ||
++        (ldl_le_p(r + 0x400) & 0xc030) != 0x4000 ||
++        !w || (w & 1) || w > 5568 || !h || h > 3712 || ys < w || cs < w ||
++        ys > 65535 || cs > 65535 || ya < 0x40000000 || ca < 0x40000000) {
++        return false;
++    }
++    uint64_t yl = (uint64_t)(h - 1) * ys + w;
++    uint64_t cl = (uint64_t)(h - 1) * cs + w;
++    if (!z30_display_ram_range(ya, yl) || !z30_display_ram_range(ca, cl) ||
++        (ya < ca + cl && ca < ya + yl)) {
++        return false;
++    }
++    g_autofree uint8_t *pixels = g_malloc(2 * w * h);
++    for (uint32_t i = 0; i < h; i++) {
++        cpu_physical_memory_read(ya + i * ys, pixels + i * w, w);
++        cpu_physical_memory_read(ca + i * cs, pixels + (h + i) * w, w);
++    }
++    g_autofree char *path = g_strdup_printf("%s/jpeg-input-%u.nv16",
++                                            dir, s->jpeg_submissions);
++    if (!g_file_set_contents(path, (const char *)pixels, 2 * w * h, NULL)) {
++        return false;
++    }
++    fprintf(stderr, "ZFC_JPEG_INPUT seq=%u mode=1 width=%u height=%u "
++            "ys=%u cs=%u y=0x%08x cbcr=0x%08x completion_irq=0\n",
++            s->jpeg_submissions++, w, h, ys, cs, ya, ca);
++    s->jpeg_fields = 0;
++    return true;
++}
++
++static bool z30_jpeg_access(Z30LabState *s, hwaddr addr, unsigned size,
++                            bool write, uint64_t *value)
++{
++    if (!s->jpeg_input_test || addr < 0x24073000 || addr >= 0x24073500) {
++        return false;
++    }
++    unsigned off = addr - 0x24073000;
++    uint8_t *p = s->jpeg_config + off;
++    if (!write) {
++        if (size == 1 && off == 1) {
++            *value = *p;
++            return true;
++        }
++        if (size == 4 && (off == 0x400 || off == 0x404)) {
++            *value = ldl_le_p(p);
++            return true;
++        }
++        return false;
++    }
++    if (size == 1 && (off == 0 || off == 1 || (off >= 3 && off <= 10) ||
++                      (off >= 0x100 && off < 0x200))) {
++        if (off == 0) {
++            s->jpeg_fields = 0;
++            s->jpeg_config[1] = 0;
++        }
++        *p = *value;
++        return true;
++    }
++    if (size != 4) {
++        return false;
++    }
++    switch (off) {
++    case 0x410: case 0x414: case 0x418: case 0x41c:
++        s->jpeg_fields |= 1u << ((off - 0x410) / 4);
++        break;
++    case 0x430: case 0x434:
++        s->jpeg_fields |= 1u << (4 + (off - 0x430) / 4);
++        break;
++    case 0x400: case 0x404: case 0x408: case 0x440: case 0x450:
++    case 0x454: case 0x458: case 0x484: case 0x4e0: case 0x4f0:
++        break;
++    default:
++        return false;
++    }
++    if (off == 0x404 && (*value & 0xc000) == 0x4000 && !z30_jpeg_snapshot(s)) {
++        fprintf(stderr, "ZFC_JPEG_INPUT_REJECT invalid or incomplete fixture\n");
++        return false;
++    }
++    stl_le_p(p, *value);
++    return true;
++}
++
+ static uint64_t z30_unknown_read(void *opaque, hwaddr addr, unsigned size)
+ {
+     Z30LabState *s = opaque;
+     int index = z30_early_index(addr);
+     uint64_t fill_value = 0;
++    if (z30_jpeg_access(s, addr, size, false, &fill_value)) { return fill_value; }
+     if (z30_exmcu_access(s, addr, size, false, &fill_value)) { return fill_value; }
+     if (z30_capture_control_access(s, addr, size, false, &fill_value)) { return fill_value; }
+     if (z30_capture_irq_access(s, addr, size, false, &fill_value)) { return fill_value; }
+@@ -3181,7 +3383,7 @@ static uint64_t z30_unknown_read(void *opaque, hwaddr addr, unsigned size)
          z30_mmio_trace(addr, size, false, s->channel_control[2]);
          return s->channel_control[2];
      }
@@ -205,7 +322,23 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
          fill_value = size == 4 ? UINT32_MAX : ((UINT64_C(1) << (size * 8)) - 1);
          z30_mmio_trace(addr, size, false, fill_value);
          return fill_value;
-@@ -3465,6 +3569,35 @@ static void z30_common_init(MachineState *machine, bool boot_profile, bool gic_v
+@@ -3242,6 +3444,7 @@ static uint64_t z30_unknown_read(void *opaque, hwaddr addr, unsigned size)
+ static void z30_unknown_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+ {
+     Z30LabState *s = opaque;
++    if (z30_jpeg_access(s, addr, size, true, &value)) { return; }
+     if (z30_capture_control_access(s, addr, size, true, &value)) { return; }
+     if (z30_exmcu_access(s, addr, size, true, &value)) { return; }
+     if (z30_capture_irq_access(s, addr, size, true, &value)) { return; }
+@@ -3381,6 +3584,7 @@ static void z30_common_init(MachineState *machine, bool boot_profile, bool gic_v
+     s->recovery_profile = recovery_profile;
+     s->graphics_profile = !strcmp(MACHINE_GET_CLASS(machine)->name, "nikon-z30-display");
+     if (s->graphics_profile) {
++        s->jpeg_input_test = g_strcmp0(getenv("Z30_JPEG_INPUT_TEST"), "1") == 0;
+         s->exmcu_test_device = g_strcmp0(getenv("Z30_EXMCU_TEST_DEVICE"), "1") == 0;
+         s->exmcu_no_lens = s->exmcu_test_device && g_strcmp0(getenv("Z30_EXMCU_NO_LENS"), "1") == 0;
+         s->exmcu_capture_sync_test = s->exmcu_test_device &&
+@@ -3465,6 +3669,35 @@ static void z30_common_init(MachineState *machine, bool boot_profile, bool gic_v
          if (s->capture_test_pulse) {
              fprintf(stderr, "Z30_TG_TEST_SOURCE delay_ns=1000000 status=0x10 diagnostic_only=1\n");
          }
@@ -241,7 +374,7 @@ index d4f74ef554ef81a24ff66abc260578a0ac6f6cb9..8437a4b4e4df3d4548825c4e1d121ee1
          s->i2c_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, z30_i2c_complete, s);
          for (unsigned ch = 0; ch < 4; ch++) {
              s->i2c_regs[ch][7] = 0xff;
-@@ -3576,17 +3709,22 @@ static void z30_common_init(MachineState *machine, bool boot_profile, bool gic_v
+@@ -3576,17 +3809,22 @@ static void z30_common_init(MachineState *machine, bool boot_profile, bool gic_v
          }
          g_autofree char *hash=g_compute_checksum_for_data(G_CHECKSUM_SHA256,(const guchar *)data,length);
          const char *version = g_getenv("Z30_MODULE_HOST_VERSION");
@@ -2223,3 +2356,79 @@ index 0000000..156fdab
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
+diff --git a/tests/verify_lut_qemu.py b/tests/verify_lut_qemu.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e5f2a40cefe2fb1d6f2a4a632da6c79035774da
+--- /dev/null
++++ b/tests/verify_lut_qemu.py
+@@ -0,0 +1,70 @@
++"""Cross-check the exact experimental LUT module. No native shutter or JPEG hardware."""
++import hashlib
++import json
++from pathlib import Path
++import subprocess
++import sys
++import xml.etree.ElementTree as ET
++
++from verify_wlcp_qemu import Fat32Disk
++
++ROOT = Path(__file__).resolve().parents[1]
++PRISM = ROOT.parent / "zfc-prism-main"
++
++
++def digest(path):
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def run(*args):
++    result = subprocess.run([sys.executable, *args], cwd=PRISM, check=True,
++                            stdout=subprocess.PIPE, text=True)
++    path = Path(result.stdout.splitlines()[-1])
++    assert path.is_relative_to(ROOT / ".local")
++    return path
++
++
++def main():
++    if not __debug__:
++        raise RuntimeError("These regression checks require Python assertions")
++    xml = PRISM / "outputs/phase3/photo-lut/jpeg-input-check.xml"
++    xml.parent.mkdir(parents=True, exist_ok=True)
++    subprocess.run([sys.executable, "-m", "pytest", "-q", "-o", "junit_family=legacy",
++                    "tests/test_photo_table.py", "tests/test_photo_isp.py",
++                    "tests/test_photo_lut_frame.py", f"--junitxml={xml}"], cwd=PRISM, check=True)
++    suite = ET.parse(xml)
++    assert not any(suite.findall(".//" + name) for name in ("skipped", "failure", "error"))
++    worker = next(t for t in suite.iter("testcase") if t.get("name") == "test_table_static[worker]")
++    expected = worker.find("properties/property[@name='wlcp_sha256']").attrib["value"]
++    controls = [run("tools/probe_qemu_photo_encoder.py", *opts) for opts in
++                ((), ("--model-input",), ("--model-input", "--reject-empty"))]
++    summary = run("tools/verify_photo_worker_qemu.py")
++    out = summary.parent
++    menus = out / "menus.json"
++    report = json.loads(summary.read_text())
++    menu = json.loads(menus.read_text())
++    assert expected == digest(out / "worker.wlcp") == report["sha256"] == menu["wlcp_sha256"]
++    assert not report["native_jpeg_capture"]
++    assert report["qemu_sha256"] == digest(ROOT / ".build/build/qemu-system-arm")
++    for path in controls:
++        assert json.loads(path.read_text())["qemu_sha256"] == report["qemu_sha256"]
++    assert {m["language"] for m in menu["menus"]} == {"en", "zh_hans", "zh_hant"}
++    for item in menu["menus"]:
++        assert item["wl_log"] == "S=01\r\n" and item["unmodeled"] == item["copy_reject"] == 0
++    assert set(report["cases"]) == {"identity", "nonlinear", "missing"}
++    for grade, case in report["cases"].items():
++        disk = Fat32Disk(out / (grade + ".img"))
++        assert disk.read_file("ZFC", "CHECK.JPG") == (out / grade / "CHECK.JPG").read_bytes()
++        assert (case["changed_component_bytes"] > 0) == (grade == "nonlinear")
++    (out / xml.name).write_bytes(xml.read_bytes())
++    evidence = dict(scope="synthetic planes, host JPEG, no native shutter",
++                    wlcp_sha256=expected, bytes=report["bytes"], pytest=len(suite.findall(".//testcase")),
++                    sha256={str(p.relative_to(ROOT / ".local")): digest(p)
++                            for p in [out / xml.name, *controls, summary, menus]})
++    index = out / "evidence.json"
++    index.write_text(json.dumps(evidence, indent=2) + "\n")
++    print(index)
++
++
++if __name__ == "__main__":
++    main()

@@ -6,6 +6,7 @@ import struct
 import tempfile
 
 from photo_kernel import build_kernel
+from photo_jpeg_fixture import check_readback, submit
 from verify_photo_table_qemu import (QEMU, RESIDENT, RESIDENT_SHA, Fat32Disk, INIT_SLEEP_PC,
                                     _create_mbr_fat32_image, display_session, wait_for_autonomous_load)
 from verify_wlcp_qemu import LANGUAGES, run_wlcp_case
@@ -79,7 +80,9 @@ def probe_frame(guest, worker, grade):
         changed = sum(result[i]!=original[608+i] for i in active)
         assert all(result[i] == expected[i] for i in range(len(result)) if i not in active)
         assert (err <= 2 and changed > 0) if grade == "nonlinear" else (err == 0 and changed == 0)
-        return dict(worker_rc=rc, changed_component_bytes=changed, max_component_error=err, width=w, height=h)
+        jpeg = submit(guest, addr+576, params, y_addr, c_addr, y_stride, c_stride, w, h, result)
+        return dict(worker_rc=rc, changed_component_bytes=changed, max_component_error=err,
+                    width=w, height=h, jpeg=jpeg)
     finally:
         guest.input(cfg.pool_free, [addr])
 
@@ -118,7 +121,10 @@ def main():
     (out/"worker.wlcp").write_bytes(blob)
     assert hashlib.sha256(RESIDENT.read_bytes()).hexdigest()==RESIDENT_SHA
     report = dict(bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest(), native_jpeg_capture=False,
+                  qemu_sha256=hashlib.sha256((QEMU/".build/build/qemu-system-arm").read_bytes()).hexdigest(),
+                  jpeg_encoder="host FFmpeg MJPEG", guest_file_service=True,
                   input="synthetic full-range BT.601 NV16", activation="explicit fixture call", cases={})
+    decoded = {}
     for grade in ("identity","nonlinear","missing"):
         disk = out/(grade+".img")
         _create_mbr_fat32_image(disk,"ZFC","WL.PAT",blob)
@@ -127,6 +133,7 @@ def main():
         guest = display_session.Session(str(out.relative_to(QEMU/".local")/grade),firmware_image=RESIDENT,
                                         sd_image=disk,sd_snapshot=False,fresh=True,
                                         device_env={"Z30_PATCHED_EG_SHA256":RESIDENT_SHA,
+                                                    "Z30_JPEG_INPUT_TEST":"1",
                                                     "Z30_SD_CMD12_TRAN_STATE_RESPONSE":"1"})
         try:
             guest.run_to(INIT_SLEEP_PC)
@@ -138,8 +145,16 @@ def main():
             guest.close()
         log = (guest.out/"devices.log").read_text(errors="replace")
         assert all(key not in log for key in ("Z30_LAB_UNMODELED","Z30_COPY_REJECT"))
+        assert log.count("ZFC_JPEG_INPUT seq=") == 1 and "ZFC_JPEG_INPUT_REJECT" not in log
         fs=Fat32Disk(disk)
         assert fs.read_file("ZFC","WL.LOG")==b"S=01\r\n" and fs.read_file("ZFC","WL.PAT")==blob
+        decoded[grade] = check_readback(guest, fs, report["cases"][grade])
+    assert decoded["identity"] == decoded["missing"]
+    cases = report["cases"]
+    assert cases["identity"]["jpeg"]["jpeg_sha256"] == cases["missing"]["jpeg"]["jpeg_sha256"]
+    delta = max(abs(a-b) for a,b in zip(decoded["identity"], decoded["nonlinear"], strict=True))
+    assert delta > 10
+    report["max_decoded_delta"] = delta
     verify_menus(out, blob)
     path=out/"summary.json"
     path.write_text(json.dumps(report,indent=2)+"\n")

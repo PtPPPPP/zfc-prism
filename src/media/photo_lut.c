@@ -25,12 +25,7 @@ int apply_lut17_rgb24(const uint8_t *cube, unsigned length, const struct rgb24_f
     return 1;
 }
 
-/* Explicit testable input contract: full-range BT.601 NV16, Y and CbCr in
- * separate, non-overlapping writable planes. Camera descriptor binding is pending. */
-struct nv16_frame {
-    uint8_t *y, *cbcr;
-    unsigned y_len, cbcr_len, width, height, y_stride, cbcr_stride;
-};
+#include "photo_frame.h"
 
 static int plane_fits(unsigned width, unsigned height, unsigned stride, unsigned length)
 {

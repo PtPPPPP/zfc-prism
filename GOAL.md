@@ -53,14 +53,26 @@ Deliver verified, SD-card-only (`A:\ZFC\WL.PAT`) Phase 3 extensions for the alre
 
 ### Milestone M2: Phase 3C — In-Camera 3D LUT (`photo-lut`)
 - [ ] **M2.1 Static analysis & address mapping of Z fc C 1.81 Still & Liveview LUT hooks**:
+  - [x] Phase 4 离线决策子项。SIMD 许可、任务切换、7912 访存、M 双表面与 L 专用池和所有权评估完成。主图真机功能未验。
+  - [x] DMA640 v3 离线子项。4 行宽读条带、65³、超时双日志、ROM 别名核对及三层离线门禁完成。
+  - [x] DMA640 v3 首张 640×424 实拍发布。DSC_7912 的双日志、图层、青橙效果及耗时核对通过。未处理 L 主图。
+  - [x] NV65 整数热循环、误差评估、CPU640 隔离构建与小尺寸 DMA 预案。未部署，待审核。真机 CPU 时间与 DMA 证据仍缺，按用户要求暂缓大图池。
+  - [x] 离线副本和重试子项。已验证单次私有处理、多次提交、误用拒绝和两个通用池的模拟容量。未验证真机副本可见性、归还或时延。
+  - [x] JP5 色卡与主图原片逐点复核，亮度与色度均通过全范围 NV16 判据。IMPJPGCO 合成完成事件验证一次准备、多次提交。独占时段与缓存同步待验。
+  - [x] JP5 首次实机网格与原片逐点核对，支持 NV16 排列、全范围亮度。色度范围及可写时段待验证。
+  - [x] 第四版实机单拍，四组 surface / IMPJPGCO 参数配对与相机文件中的四幅 JPEG 尺寸核对。仅覆盖本次设置，尚未确认内存像素排列、色彩范围、缓存同步和可写时段。
+  - [x] 独立 JPEG 参数观测卡离线验收。P3 宽高与 EXIF 选择、原厂消息重试、只读记录及版本页导出已用合成输入验证。真机像素和同步另验。
   - Locate and document in `docs/ZFC-C181-ADDRESS-MAP.md` and `docs/PHASE3-MEDIA.md`:
     1. Still pre-JPEG encoding YCbCr/frame callback site (`IMPIIP` / `IMPMIPU`), including exact pixel format (`YCbCr` subsampling/range), dimensions, line stride, buffer addresses, and lifecycle;
     2. Liveview frontend ISP `LVIIP` parameter builder feeding `0x1011D68C` (`0x20383900`), `0x1011DAD8` (`0x20385134`), `0x1011DF14` (`0x20381F90`) for 60fps `MP01` approximation.
+      - [x] Mapped `LVIIP`/`LVMIPU` builder chain (`0x1009DFC4 -> 0x100AA6E8 -> 0x100AADD6 -> 0x100C9092 -> 0x1011D44C/0x1011D8FA/0x1011DE20`) and `lut_payload=[hl_params+0x360]` offsets in `docs/ZFC-C181-ADDRESS-MAP.md`, verified across bank 0/1 in `tests/test_photo_isp.py`.
 - [ ] **M2.2 Implement Phase 3C `WLCP` v2 card module**:
   - Support loading a strict 8.3 LUT data table from SD card (e.g. `A:\ZFC\LUT.BIN` / `LUT.YF4` / `LUT.MP1`), safely skipping transformation with clean logging if absent.
     - [x] 独立读卡组件只接受 14,739 B 的 LUT.BIN，完整、缺失、过短、过长均已在虚拟卡冷启动回读验证。状态字区分未启用原因；完整成片路径另行验收。
+    - [x] Added Adobe `.cube` to `NV65` direct compiler (`tools/nv65_table.py --cube`) verified byte-exact on 17³ identity/nonlinear and within error <= 2 on 33³ in `tests/test_cube_nv65.py`.
   - Implement in-camera LUT processing hook(s) using Keystone Thumb-2/ARM and expose via CLI (`build-lut-card` or unified card builder).
 - [ ] **M2.3 Full 3-Layer Verification of the final `WL.PAT`**:
+  - [x] 合成输入子项。原厂消息重复提交验证，QEMU 配置与启动，主机 JPEG 编码与虚拟 FAT 回读，三语菜单和模块散列核对。未覆盖实机快门和硬件编码。
   - **L1 & L2**: `pytest` + Unicorn tests compare in-camera ARM LUT output against `tools/preview_lut.py` reference for both an **identity LUT** and a **nonlinear LUT** (verifying dimensions, stride, range, max RGB8 delta, stack & `R4–R11` preservation).
   - **L3**: Add `zfc-qemu/tests/verify_lut_qemu.py` executing cold-boot `WL.PAT` load with SD LUT data, asserting identity-vs-nonlinear pixel output delta on the processed buffer/frame, menu display sanity, `Z30_LAB_UNMODELED == 0`, and `Z30_COPY_REJECT == 0`.
 
@@ -140,3 +152,210 @@ These are the **only** conditions that pause work — everything else (offline s
 
 - **2026-12-12 · GitHub 进度归档检查**。补齐 QEMU 集成补丁中的三项已有回归脚本，在 e365ac4e 执行 git apply --check 并实际应用，17 个文件与工作区逐字节一致。补丁 SHA-256 f294dd6d955e27a31da29eeef04e02134df7196a5a3c93680168768c43315475。
   - 主项目定向复核 `pytest -q tests/test_movie_trace.py tests/test_photo_isp.py tests/test_photo_table.py -k 'not worker'`，26 passed / 8 deselected。照片 JPEG 实机门禁状态见 HANDOFF.md。
+- **2026-12-12 12:12 CST · M2 JPEG 输入与虚拟卡回读**。python3 tools/build.py 重建 QEMU。主项目 .venv/bin/python ../zfc-qemu/tests/verify_lut_qemu.py → 45 passed / 0 skipped，3 组对照、3 次合成输入和三语菜单通过。
+  - 实验模块 16,248 B，SHA-256 94631c3233f3a1b18c7fa0f0768a3113250bc760943b7820c81d6665c9ed6072。正常启动均 S=01，未建模及复制拒绝为零。主机 FFmpeg 编码，恒等与缺表字节相同，非线性解码最大差 82。
+  - .local/photo-worker-0ur_vt4m/evidence.json SHA-256 50004551c0aad51e3e01a2c538aae87a6ae56223f1bd26a90040f7fd96909786。git apply --check 后还原 18 文件一致，补丁 SHA-256 1152185be3c39b0c13090823ea48e4e9e0bad7656cef6dfa317ecfc53bf32147。
+  - 模拟消息重复启动时仅准备一次。仍需真机平面格式、同步及所有权证据，无快门回调和硬件成片验证，未发布。
+
+- **2026-12-12 12:16 CST · M2 上游复用核对**。用 `.venv/bin/python` 与 hashlib 只读核对 PuzzleFF/zfc-patchkit@35983cf8 的 patches/zfc-v2.json，原厂及常驻各 48/48 项匹配，42 项在代码窗口内。配方 SHA-256 为 e80525a209ec26c3c9d6eeeda844a6f8fab994fb014d8178a82010a8b4fe27a5。
+  - outputs/phase3/patchkit-35983cf8-windows.json 的 SHA-256 为 8f4fc98e90615c0d5cb124e32a068519cb4e66dddf8e5e43451a2a0cb0101e72。地址表已登记 P1–P9。仅文件核对，未改 EG 或卡包，M2 验收状态不变。
+
+- **2026-12-12 12:26 CST · M2.1 诊断子项**。独立 outputs/phase3/photo-observer/card/ZFC/WL.PAT 1,868 B，SHA-256 c23ea408d10bac8d800d90b625a0f4aec77729a54558fde986fd78490d971109。WLCP、重定位与两段代码 388/388 B 解码通过。
+  - `.venv/bin/pytest -q tests/test_photo_observer.py tests/test_photo_isp.py::test_stock_jpeg_request_lifetime` 25 passed / 0 skipped，补充尺寸表后定向复测 3 passed / 0 skipped（同组）。原厂重试两次只观测一次。
+  - `.venv/bin/python tools/verify_photo_observer_qemu.py` 五次冷启动成功，三语各两条，空白无文件，独立 LUT 改变 0/64 字节，观测器改变 0。两类告警全零。photo-observer-e8vfa70c/summary.json SHA-256 e9487f94a10587782c30ee78cdb18fdeccc1f5409e2750fc1dad264569f47ab9。
+  - `tools/check_photo_observer.py` 合成 JPEG 尺寸比对通过。zip 解包单文件与冷启动输入相同。待机主回传一张原始 JPEG 与 JPGOBS.BIN、WL.LOG。无实机观测结果，M2 整项开放。
+
+- **2026-12-12 12:39 CST · M2.1 JPO2**。首版真机卡 S=01，进版本页后无 JPGOBS.BIN。ffprobe 读 DSC_7901.JPG 为 5568×3712，SHA-256 4e2783f30f1361b604da7226e78e3f29418a1660a463fd4c03622898aefda7ba。未确认缺文件原因。
+  - 第二版增加输入表面、EXIF 宽度、空记录导出与 ER 提示。四段 770/770 B 解码。`.venv/bin/pytest -q tests/test_photo_observer.py tests/test_photo_isp.py::test_stock_jpeg_request_lifetime` 27 passed / 0 skipped。
+  - `.venv/bin/python tools/verify_photo_observer_qemu.py` 五次模拟冷启动两类告警均零，三语各 6 条，空记录 16 B，独立 LUT 改变 0/64 字节。photo-observer-9mpb3hnh/summary.json SHA-256 300fb956ea41fc4d5a6988ff9043a37f82091c8b0455b123ef82f34b509a79d9。
+  - 机主授权替换卡上 ZFC/WL.PAT，sync 后读回 2,332 B，SHA-256 c8acd659e4d284e924de785b3b9bf0fdc04c89c86c850d34b808d5fba50cf1b7。原片和日志不变。文件管理器占用，未强制卸载，待第二版实机回传。
+
+- **2026-12-12 12:48 CST · M2.1 分文件回读**。实机第二版 ER 4A320407，但 JPGOBS.BIN 为 16 B 零记录，原因未明。DSC_7902.JPG SHA-256 5df7e179ace908e552d1c460db2e70a991c6a05df71e15aa37dc989e996b9811。
+  - 第三版四段 1,062/1,062 B 解码。`.venv/bin/pytest -q tests/test_photo_observer.py tests/test_photo_isp.py::test_stock_jpeg_request_lifetime` 37 passed / 0 skipped，含先空后七条及多次进页。
+  - `.venv/bin/python tools/verify_photo_observer_qemu.py` 五次冷启动各 S=01、两告警零，三语 4A370906、空白 4A300900、独立 LUT 0/64 字节。photo-observer-s5h8kh_3/summary.json SHA-256 f030d92bee086c0cc9161e9dac808e402eb144e4984ed41e16f2fdb0b890d319。
+  - 机主授权替换 WL.PAT，sync 后读回 3,936 B，SHA-256 9b8c3b22070ee7789b634d9a2652b127346c9d21e0b5630c597cf04c50189e15。原片、诊断与日志一致，udisksctl unmount 成功。待第三版实机数据。
+
+- **2026-12-12 12:52 CST · M2.1 第三版实机首轮**。B0F F3 S2 C01，ER 4A300900。check_photo_observer.py 读 JP3_00.BIN 为 16 B、0 条、lost=false。DSC_7903.JPG SHA-256 2429bdc0d11cd4a633cc7e05428b55c175774d97652a2e0e814169ba596687a5。卡包与已验第三版相同。
+  - `tools/verify_photo_observer_qemu.py` 新增的 run(revisit=True) 单独定向运行 1/1 通过，简中同次启动先零后七条合成事件，FAT 回读 16 B 和 296 B，两类告警零。photo-revisit-psmz0ocm/summary.json SHA-256 569ff3c2cbb8acbf90cfe3b3fa798df778b9855e386b64dabab44704705f1284。
+  - 实机是否先拍后加载未知。卡未改动，udisksctl unmount 成功，待一次先确认版本页再拍摄的同次开机对照。
+
+- **2026-12-12 13:02 CST · M2.1 双路径**。第三版实机 ER 4A360815。check_photo_observer.py --recover-er 4A360815 从零计数头的 856 B 文件解析出 21 条未校验候选，JP3_15.BIN SHA-256 4dc9eea2992a0417109e46610c4cd7af082248d6a6c3e92e70ada79f194996dc。
+  - 新增 IMPJPGCO 观测和空记录隔离。修正静态测试对跳转字面量对齐的假设。五段代码 1,236/1,236 B 覆盖。`.venv/bin/pytest -q tests/test_photo_observer.py tests/test_photo_observer_recovery.py tests/test_photo_isp.py::test_stock_jpeg_request_lifetime` 52 passed / 0 skipped。Unicorn 候选参数回放 24/24。
+  - `.venv/bin/python tools/verify_photo_observer_qemu.py` 六次冷启动 S=01、两类告警零，三语各 8 条，重复进页 0→9，独立 LUT 改变 0/64 字节。photo-observer-fc49nv6e/summary.json SHA-256 d947863431992d3528eff9ba944b47ddcd38c9cb17de4b18ced5adb46df4a9ad。
+  - 机主授权替换后同步，卡上读回 4,292 B，SHA-256 dda372929151c97527db6293b3b18f65e125169d3dba3d9938f5a217803944f3。原片和诊断文件未变，udisksctl unmount 成功。第四版未实机验证。
+
+- **2026-12-12 13:06 CST · M2.1 第四版实机单拍**。WL B15 F3 S2 C01，ER 4A4E090B P4 T2。check_photo_observer.py 严格解析 JP4_0B.BIN 456 B、11 条、无丢失标记，SHA-256 eef17989ccb8044986cee8bd4b82c63ab2964698c4ac5770f9d3aeb73826e514。
+  - DSC_7907.JPG SHA-256 bd4d40da4e5a26f0ea05d7d9a327aae978dc946253c35cba725582de13db2e13。Pillow 按 MPO 和 JPEG 解码 4 幅图，4/4 输入与 IMPJPGCO 匹配。verified-pairs.json SHA-256 0deb45a74748e09b39c0dbd243e6ff7a03215b2a8b2379812cc34fbcde01b68f。
+  - pytest 定向 test_unicorn_resident_telemetry_banner_hook 及 test_unicorn_inittask_stub_waits_for_sd_mount_then_loads，2 passed / 0 skipped。卡未改动。M2.1 整项仍开放。
+
+### 2026-12-12 13:17 CST · M2.1 JP5 主图稀疏采样，待真机
+- `.venv/bin/pytest -q tests/test_photo_samples.py tests/test_photo_observer.py` 65 通过、0 跳过。第四版哈希不变，第五版通过 CRC、Capstone、重定位、寄存器、192 次半字读取及错误路径检查。
+- `.venv/bin/python tools/verify_photo_samples_qemu.py` 合成输入 6/6 冷启动，三语、空记录、重复进页、独立 LUT 对照 0/64，未建模和拒绝均为 0。报告 SHA-256 `ffaad444041947c06fe360d49ccca8b35c8816a76f5812223e6c903af4b166db`。
+- 卡上 WL.PAT 2192 B，回读 SHA-256 `2473c99ba768bf9a59b828d994ecef2bce7b1a47ed7016fdcb0feecb849ed827`。旧日志、原片不变，已卸载。待 JP5_01.BIN 与同一张原片确认布局和范围。
+
+### 2026-12-12 13:21 CST · M2.1 第五版真机 7908
+- ER 4A580901，JP5_01.BIN 440 B，SHA-256 `d92c3ba072e262916688e72109f798deaa19d08642f33c1dc197f075c12fc236`。DSC_7908.JPG SHA-256 `fe9573f3acd073a524d8a9f7a05e5a8921f664a9a9457cf3c7fb8085519cda28`。
+- `tools/check_photo_samples.py` 返回 1，亮度全范围，排列 CbCr 4:2:2，色度范围分差 0.455，待色卡复测。未改卡。
+- `pytest -q tests/test_photo_samples.py tests/test_photo_lut_frame.py` 28 通过、0 跳过。Unicorn 样本副本恒等 / 非线性改变 0 / 312 B。色卡理想合成输入的范围分差 6.185。
+
+### 2026-12-12 13:27 CST · M2.1 第五版色卡实机 7909
+- ER 4A580901，JP5_01.BIN 440 B，SHA-256 `664e11549c40b1af60231d1db6775a0c3930c9d9e4f6f13f3a964dbc10f4521d`。DSC_7909.JPG SHA-256 `9533d3e686f3822a01d81da594c5bc42e99d17c840ce17690f48f46535d3bbf5`。
+- `tools/check_photo_samples.py` 返回 0，支持全范围 NV16，色度分差 3.586。未改卡。
+- `pytest -q tests/test_photo_{samples,co_lifecycle,lut_frame}.py tests/test_photo_observer.py::test_surface_message_routing` 37 通过、0 跳过。色卡样本副本恒等 / 非线性改变 0 / 347 B，模拟事件覆盖 1–3 次提交及提前通知。
+
+### 2026-12-12 13:38 CST · M2.1 独立副本和模拟内存
+- `pytest -q tests/test_photo_{stage,table,co_lifecycle,lut_frame}.py` 65 项及新增 `test_preview_size` 6 项均通过，0 跳过。160×120、640×424 合成输入逐字节一致。已核对重试三次、提前通知以及源平面零写入。
+- `tools/verify_photo_stage_qemu.py` 6/6 冷启动，非线性 347/384 B、恒等及缺表 0 B，三语正常，告警 0。离线模块 16660 B，SHA-256 `bec475357614906c496e92f8f4fd657b6961e88cb9516361bfd45773ed3c7687`，无实机挂钩或装卡。
+- `tools/verify_photo_mmu_qemu.py` 核对 41 个区段、两池分配。报告 SHA-256 `cfcdd75ea66e5b2a76a6042c2ad07e885c5e64304e36705047f28be6c034d567`。`tools/profile_photo_stage.py` 指令计数外推 L 约 61.3 亿次，尚无真机耗时。
+
+### 2026-12-12 13:57 CST · M2 离线 NV65 与 CPU640
+- `tools/lut_hotspots.py`、`nv65_table.py --fixtures`、`nv65_verify.py` 实测 296.41 → 29.00 次/像素。524 B 核心 SHA-256 `1ab8479db255e022f2657babd19692189b5714e826fd70f8ba838a1383a00abf`。非线性表绝对误差最大 2、P99 为 1。
+- `pytest` 定向 71+23 项无跳过。`verify_photo_stage_qemu.py` 6 次冷启动通过，`nv65_stale.py` 合成单行异常 16/16 命中。
+- `verify_lut_bench.py` 三语超时、`verify_lut_bench_control.py` 合成成功、`nv65_crosscheck.py` 抽检一致。CPU640 1100792 B，SHA-256 `998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254`。待审核，未写卡，实机耗时及 DMA 未验证。
+
+### 2026-12-12 14:24 CST · M2 CPU640 独立卡
+- 机主指定 CPU640。配置本地 ARM 工具链后 `.venv/bin/pytest -q tests/test_nv65_bench.py` 21 通过、0 跳过。核对既有 QEMU 三语保护路径及合成成功报告，哈希与 manifest 相符。
+- 32 GB FAT32（5C19-1C12）仅写 ZFC/WL.PAT。sync -f、udisksctl 卸载及只读重挂、cmp 和 sha256sum 核对 1,100,792 B，SHA-256 `998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254`。已卸载。
+- 未改第五版卡，待本次 WL、ER 与 LBCPU.BIN。真机时延及 DMA 未验证。
+
+### 2026-12-12 14:29 CST · CPU640 首次上机未挂卡
+- 机主报告 32 GB 卡无法访问、机内无法格式化，WL B0A F0 S0 C00，ER 00000000 P0 T0。未进入测速，耗时无数据。
+- UDisks2 Filesystem.Check 返回 true。只读挂载 5C19-1C12，仅 ZFC/WL.PAT，1,100,792 B，sha256sum 998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254。无 WL.LOG 或 LBCPU.BIN，已卸载。未修复或重格式化。
+
+### 2026-12-12 15:55 CST · M2 CPU640 换卡对照
+- 机主指定 64 GB NIKON Z FC（5AD1-6B03）。原 exFAT 分区无 ZFC 目录，保留原片与分区，未格式化。沿用已通过 21 项测试与 QEMU 冷启动的 CPU640。
+- 写入 ZFC/WL.PAT，sync -f 后 dd iflag=direct | sha256sum 回读 1,100,792 B，SHA-256 998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254。写入期间未见新增 I/O 错误。待实机 WL、ER 和 LBCPU.BIN。
+
+### 2026-12-12 15:57 CST · M2 CPU640 首次实机执行
+- 64 GB 5AD1-6B03，机主屏显 WL B1B F4 S2 C01 ER 6F000004 P4 T2。WL.LOG 为 S=01，未生成 LBCPU.BIN。归档 outputs/phase3/camera-baseline/cpu640-20261212-1557。
+- sha256sum 回读 WL.PAT 1,100,792 B，998f10e27aef52472aa046760215b820f0538c29efb4e27b6476472a90c78254。定向 pytest -q 'tests/test_nv65_bench.py::test_record[timeout]' 1 通过，0 跳过。
+- 处理块后触达预算，含准备的累计时间也会触发。无纯处理耗时、完成行数或 Clean 数据。未改卡，未放宽预算。
+
+### 2026-12-12 16:14 CST · CPU640 v2 独立诊断
+- build_lut_v2.py 生成 1,102,576 B，SHA-256 0f408f30ab692381ef970ef6edb8d26068b9c73206e74f6bfb7ed2bbc86c4120。定向 pytest（CPU640-V2-REVIEW.md）71+23+24 通过，无跳过。
+- verify_photo_stage_qemu.py 6/6，verify_lut_v2_qemu.py 5/5。受控成功和第四组 72 行超时均回读双日志，三语默认时钟验证退出。QEMU 报告 SHA-256 709d4640f29256363a85612d674cda438e9cdf4f1a9f0aa273a099e9d9ead0c5。
+- package_lut_v2.py 核验 CPU640-v2-review.zip，SHA-256 ffe2584d599435be68b63b4cf6b8a48056c7e5da2067b591b5335308c2fcaadb。机主随后授权 64 GB 卡 5AD1-6B03 装卡。归档 v1 与 S=05 旧日志，sync、直接读回、只读重挂 cmp 和 sha256sum 一致，已卸载。
+- 未改 JP5 或常驻，尚无 v2 真机计时，继续暂缓 DMA 与大图池。
+
+### 2026-12-12 16:17 CST · CPU640 v2 首次真机双日志
+- 64 GB exFAT，WL B1F F4 S2 C01 ER 6F20004A P4 T2。输出归档于 outputs/phase3/camera-baseline/cpu640-v2-20261212-1617。LBCPU.BIN SHA-256 b1f4ca4e12d55d72f3b1bebf74e89d82c494ec3ebb5da06d50c511fcfab15508，WL.LOG 73e9fb4ff900c592e00e88212155a013715b6a3c27c14761f720282e0ff1b2ff。
+- tools/read_lut_v2.py LBCPU.BIN --log WL.LOG 校验通过。完成 120/56/288/64 行，含准备的计时区 75050 µs，随机惩罚 5.5361/5.7030 倍。卡未改动，已卸载。
+- 归档 footprint.py 重放固定种子，640 随机涉及 16986 条节点行，平滑 1 条。建议 33³ 对照，未确认 DVFS、页属性或实际缺失率。未启用真实 DMA。
+
+### 2026-12-12 16:38 CST · M2 CPU640 v3 离线审核
+- nv33_table.py --fixtures、nv33_verify.py、nv33_crosscheck.py 核对 65³、33³ 硬截断及外推。选择硬截断，35.00 对 29.00 指令/像素，非线性最大 4，恒等误差 0。accuracy.json SHA-256 487202c93a77c4ff18f690c53d2ed99ee13d393b68f0131ff7c4ec059103d18d。
+- 独立副本 pytest -v 309 通过，0 跳过。verify_photo_stage_qemu.py 6/6、verify_lut_v2_qemu.py 5/5、verify_lut_v3_qemu.py 5/5。人工超时 72 行，后续三组完整，双日志与退出通过。v3 QEMU 报告 SHA-256 c22d3b31a800aa132553faef5e6105858b06f8e48f99b44eacf569d5a82e248b。
+- build_lut_v3.py 输出 1,289,648 B，SHA-256 800f14173ecd4fead682fce6c9d9e522338f4a0973a7af408d4575956ddd043a。package_lut_v3.py 核验 CPU640-v3-review.zip SHA-256 0e99166a988660ce9f8aebe55107e3296a6b5c7cf3d8e661864c354e10e9fa17。
+- 等待机主审核。未写实体卡，v2 归档哈希一致，未接 DMA 或专用池。待同轮真机对照按 2–3 秒产品门槛决策。
+
+### 2026-12-12 18:26 CST · CPU640 v3 获授权装卡
+- 64 GB exFAT 5AD1-6B03，v2 模块与双日志已核验并归档于 outputs/phase3/camera-baseline/cpu640-before-v3-20261212-182630。卡上旧日志保留为 WL.V2 和 LBCPU.V2。
+- 复核审核 ZIP、unpack_wlcp 与原 309 项测试、5 次 v3 冷启动记录。ZFC/WL.PAT 1,289,648 B，sync -f、dd iflag=direct | cmp、只读重挂 cmp 及 sha256sum 一致，800f14173ecd4fead682fce6c9d9e522338f4a0973a7af408d4575956ddd043a。已卸载。
+- 待机主首次实机运行 v3 回传 WL、ER、LBCPU.BIN 与 WL.LOG。未改常驻、照片或原审核压缩包。
+
+### 2026-12-12 18:28 CST · CPU640 v3 首次机内七组对照
+- WL B15 F4 S2 C01 ER 6B030000 P4 T2。归档 outputs/phase3/camera-baseline/cpu640-v3-20261212-1828。LBCPU.BIN SHA-256 9254e2e6cab37cc16685026dd5b42d5cb10777dfb9ab3abbde67900a353c595b，WL.LOG 95f960fc531eb38665884e2215fbe2a896b3ef2340717e2bc696ff402b8933b2。
+- tools/read_lut_v3.py LBCPU.BIN --log WL.LOG --hardware 通过。7/7 组完整、签名一致，45750 µs。实拍切片 65³ 2797 µs、33³ 3285 µs，外推 3.010915 / 3.536237 s。result.json SHA-256 fccd1dc50a5b0c41e6505b88325b1f4345c7077f58b368904993f6a91d98d848。
+- 建议优先复测 65³，未达规格锁定条件，未启用 JPEG DMA。核对模块与审核包相同，64 GB 卡已卸载。
+
+### 2026-12-12 18:48 CST · DMA640 离线审核候选
+- 隔离 pytest 309 passed，verify_photo_stage_qemu、verify_lut_v2_qemu、verify_lut_v3_qemu 共 16/16。test_dma640 新 36 项，复核旧 28 项。verify_dma640_qemu 与 verify_dma640_nomem 4/4，含合成超时、槽不足及分配失败。
+- build_dma640、dma640_trace、package_dma640 完成。WLCP 1643732 B，SHA-256 faaafaf7ea64504518cf39ac9d54ae69603ddab95cf19f4dc8f4c9ce14e9d953。
+- DMA640-review.zip SHA-256 22d3f1f0164ac0f58b8cc22577e03017163e37436ec7a0307729292a707058e1。未改实卡、常驻或 v2/v3 归档。v3 实机归档 1/3，待补测及审核，硬件可见性未验证。
+
+### 2026-12-12 18:51 CST · v3 真机 2/3
+- read_lut_v3.py --log WL.LOG --hardware 与 sha256sum -c 通过。7/7，ER 6B030000，LBCPU.BIN SHA-256 2f5a1cf8fadee08f4a3051cc04444ce2177c038dd911ebf74d87cbb96859d056。
+- 65³ / 33³ 照片切片 2797 / 4211 µs。卡已卸载，待第 3 次，未装 DMA640。
+
+### 2026-12-12 18:53 CST · CPU640 v3 三次实机归档完成
+- read_lut_v3.py --log WL.LOG --hardware 复核 3/3，21/21 组，零超时。第 3 次 LBCPU.BIN SHA-256 8cdaa983f9faabeb906a4a15be897d48e8d2ca1befd8c7b7740c468bb32266df。
+- 照片切片 65³ / 33³ 中位数 2797 / 3493 µs，最慢 3405 / 4211 µs。卡已卸载。DMA640 仍待机主审核，未部署。
+
+### 2026-12-12 18:58 CST · DMA640 已批准部署，待一张原始 JPEG
+- 复核 read_lut_v3.py 三次归档 21/21、审核 ZIP 清单与门禁。仅写 64 GB 5AD1-6B03，旧日志改为 .V3，直接及重挂只读校验 WL.PAT 1643732 B SHA-256 faaafaf7ea64504518cf39ac9d54ae69603ddab95cf19f4dc8f4c9ce14e9d953，已安全卸载。
+- collect_dma640.py 历史 DSC_7907 阴性对照与 3 个模拟记录校验通过。基准 LUT/Clean 39531/297 µs。未验证硬件 DMA，未改正式卡、常驻或审核包。
+
+### 2026-12-12 19:02 CST · DMA640 首拍超时回退
+- collect_dma640.py、sha256sum -c、FFmpeg / Pillow 核验 DSC_7910.JPG，4/4 流解码。DMA640.BIN SHA-256 b2120ba7c267e812f2cdd108f9d29d7b056452ac2ca2e19665f65fc295622b43。
+- ER 64000003。预填 5005 µs、128 行 LUT 76940 µs、最终 Clean 未执行。原图回退，DMA 尚未验证。只读回卡，已卸载。
+
+### 2026-12-12 19:15 CST · DMA640 v2 离线门禁完成，待审核
+- 隔离 pytest 345 passed，旧 QEMU 20/20。test_dma640_v2 与 reader 40+25 passed，verify_dma640_v2_qemu / nomem / mmu 共 5/5。verify_dma640_v2_lines 覆盖 8480/8480。
+- build_dma640_v2 与 package_dma640_v2 完成，WLCP 1686072 B SHA-256 7f0df64be747cb37aa09285ffeaaeb8ed16db1de47252c23925ddf6a3d89bb6e。
+- DMA640-v2-review.zip SHA-256 8b1bb5bf332e8d48dd959afa5591e689b3af9a9968ad3b29a66e52d8ca3779ff。解压回读及历史哈希通过，未改卡。未验证真机时延、缓存属性或 JPEG DMA。
+
+### 2026-12-12 19:19 CST · DMA640 v2 机主批准部署
+- 已核对审批 ZIP、三层门禁和 v1 归档，仅写 5AD1-6B03。WL.PAT 1686072 B SHA-256 7f0df64be747cb37aa09285ffeaaeb8ed16db1de47252c23925ddf6a3d89bb6e，直接及只读重挂校验通过，已卸载。
+- 旧日志隔离，基线清单 601 张。collect.py 解析三种模拟记录通过，待实机原片、WL.LOG、DMA640.BIN。
+
+### 2026-12-12 19:24 CST · DMA640 v2 单张实拍通过
+- collect.py、FFmpeg、sha256sum -c 及 QEMU 页表复核。DSC_7911.JPG SHA-256 4d98fb8a6d0e034da33c91e428dc2ea35d7428d1a170dd72768901e90d85195a。4/4 流解码，640×424 逐字节匹配，双日志一致。
+- 14.101 ms，探针 12.036 ms，B 9871/256 µs，C 137.5 ns/px。原图字节读取为主要嫌疑，未确认真机页表。卡已卸载，未更改模块。
+
+### 2026-12-12 19:38 CST · DMA640 v3 离线审核
+- build_dma640_v3、dma640_v3_mmu、replay_dma640_v3 通过。WLCP 1,650,296 B SHA-256 f88a499bf19b23165fc4ad132b7c8d3847474c75476956db604a99302fb4d066。旧片离线回放 542,720 B 一致。
+- 隔离 pytest -v 逐项日志和 XML 均为 475 通过，0 跳过，15 警告，完整报告生成后外壳 143。旧 QEMU 25/25、基础 4 脚本、v3 qemu/mmu/nomem 5/5。合成计时与画面，非实拍。
+- package_dma640_v3、unzip、sha256sum -c 通过。DMA640-v3-review.zip SHA-256 7791ff2a295bdb9f5244bbad54949993ede63b279ac8a654e550568e8b06c1c9。未装卡。待机主审核及首张原片和双日志。
+
+### 2026-12-12 19:57 CST · DMA640 v3 机主批准部署
+- 核验获批 ZIP、25 项清单、unpack_wlcp、三层证据及历史基线。仅部署到 64 GB exFAT 5AD1-6B03。ZFC/WL.PAT 1,650,296 B，SHA-256 f88a499bf19b23165fc4ad132b7c8d3847474c75476956db604a99302fb4d066。
+- sync -f、dd iflag=direct、cmp、只读重挂 sha256sum 一致，已卸载。旧模块及日志保留为 WL.D2P、DMA640.V2 和 WL.D2。602 张照片清单未变。
+- outputs/phase3/dma640-v3/deployment-20261212-195601-Bfdb/collect.py 合成日志 3/3。待回卡实拍验片、分项测速和方案判断，别名仍禁用。
+
+### 2026-12-12 20:01 CST · DMA640 v3 首张实拍发布
+- collect.py、cmp、sha256sum -c、quality.py 和 FFmpeg 4/4 流通过。DSC_7912.JPG SHA-256 7b20e9ebd8bb73a5f52b7d5a4bb762cf44df6713f17678f280d644fdf6be2a21。
+- ER 64030001，双日志一致，4/4 基准，424/424 行，60,980 µs。LDMIA 两行对照 32.03×，L 外推 4.534 s。保持现有模块，暂不启用缓存别名。只读回卡后已卸载。
+
+### 2026-12-12 20:14 CST · Phase 4 离线评估
+- phase4_access、phase4_footprint、phase4_surface 完成。原厂函数 4/4 组合通过，M 存在 4176 双步幅与 0xB58000 UV 间距组合。
+- phase4_boot、phase4_task、phase4_pool 三次无卡 QEMU 无未建模或拒绝告警。模拟栈 6144 B，池 1 的 23,791,615 B 申请成功。6 项 JSON 校验通过，SHA256SUMS 的 SHA-256 f9b4d92b01c9be7467f840dc16dac32e975e6a87fc2d30c44f0c558149fa98db。
+- docs/PHASE4-SCALE-AND-SIMD-EVAL.md 推荐 M 私有副本优先，L 专用池次之。未改汇编、卡或模块。未执行新实拍。
+
+### 2026-12-12 20:38 CST · Phase 4.1 PROBE-ML 离线审核
+- build_probe_ml.py 与隔离 pytest -v 完成，496 通过含 21 专项，零跳过。6,416 B WLCP SHA-256 32c9f2c7a2aff01fdd34638e946828d6232684a12d3e5d24dde041ae99152426。
+- verify_probe_ml_{qemu,mmu,nomem}.py 共 5 次冷启动通过，旧 QEMU 4+11 组退出 0。两池 237 段 NC。未取得真机余量或耗时。
+- package_probe_ml.py、sha256sum -c、解压和解析三组模拟日志通过。ZIP SHA-256 9e7cf5d23db0200ee058d0945b61c54a343e38cb14cd8bc85e5f51ca5ac77181。仅待审，未写卡。
+
+### 2026-12-12 20:44 CST · PROBE-ML 批准部署
+- 仅 64 GB exFAT 5AD1-6B03，17 项清单与三层证据通过。WL.PAT 6416 B，直接与只读重挂 SHA-256 32c9f2c7a2aff01fdd34638e946828d6232684a12d3e5d24dde041ae99152426，已卸载。
+- 旧版和双日志另存 WL.D3P、WL.D3、DMA640.V3。新目录 outputs/phase4/probe-ml/deployment-20261212-204110-ksmy。wait_check.py 五组原厂调用重放通过，超时为模拟。待同次开机 M/L 回卡。
+
+### 2026-12-12 20:51 CST · PROBE-ML 回卡，部分证据
+- 只读差分 DSC_7913–7915 与双日志，sha256sum -c 5/5，已卸载。ER 4D4C0008，read_probe_ml.py 严格拒绝零头，未改原件。第 5 行全零，未取得本次 L 主图计数。
+- analyze_capture.py 复核行 1/2/3/6，其中 1、6 受约束恢复。partial.json SHA-256 fc930b49baa3d6653ddffce81f392f1de25340ff0891b2ca9bdde963f1fef9c6。M 双步幅 4224、跨度 32428032、29358 µs，池 8/9 各闲 2。
+- docs/PHASE4-ML-PROBE-CAPTURE.md 已验 12 条链接。先解决导出完整性，M 优先研究池 8，未生成新卡包。
+
+### 2026-12-12 21:14 CST · Phase 4.2 M8 v1 离线审核
+- build_m8.py、隔离 pytest -v 515 通过，零跳过，19 项新增。M8-v1.wlcp 1358180 B SHA-256 e380724817f0e0875547831fd7ffd7c21a70009d8deca098fa3eec7ff7589a9b。
+- verify_m8_{qemu,mmu,nomem}.py 4 组混合及 MMU、OOM 冷启动通过。既有 18 组返回 0。二进制 1424 条 Clean 行覆盖。失去完成凭据时须隔离，未实测耗时和硬件可见性。
+- package_m8.py、sha256sum -c、解压 22 项及 4 组双日志和文本复解析通过。ZIP SHA-256 3758e4ecdef05fab3ae4a7dbec0fc602e0b9a9171a4af71e4f9bb534b5e77b4e。未部署。
+
+### 2026-12-12 21:37 CST · M8 v1 获批部署，第二轮待首轮验收
+- 仅 64 GB 5AD1-6B03。ZIP 与 22 项清单、三层证据通过。直接读取及只读重挂核对 WL.PAT 1358180 B，SHA-256 e380724817f0e0875547831fd7ffd7c21a70009d8deca098fa3eec7ff7589a9b。已同步卸载。
+- outputs/phase4/m8-v1/deployment-20261212-213730-Sypt 保存 verified.json、清单与 606 张 JPG 基线。首轮 M、L 回卡后跑 tools/read_m8.py，耗时、池 8、日志和成片验收通过前不快拍。
+
+### 2026-12-12 21:48 CST · M8 v1 首轮实拍验收
+- 只读归档 DSC_7916/7917 和双日志，sha256sum -c 4/4。M8.BIN SHA-256 f556f8009551937973a74fd031105bd6a71652a85cc4a4bac48061ec8585becd。
+- primary.py 调用 tools/read_m8.py，保留原状态 8。diagnose.py 核对 11,136 对零差异，M 提交前 2.331 s，池 8 已还，八条记录完整。replay.py 两条合成分支 2/2 确认 v1 极性误报。
+- docs/PHASE4-M8-V1-ROUND1.md 记录证据。测试卡已卸载，放行同版第二轮 M 快速双拍，L 继续只读。
+
+### 2026-12-12 22:00 CST · M8 v1 第二轮双拍通过，v2 仅方案
+- 只读回卡 7918–7920 及双日志，sha256sum -c 5/5，直接回读相符，已卸载。M8.BIN SHA-256 3681b125aeaca0d962e9852e438ba29b837f3566ab0f20cd25f15f58f3484d13。
+- tools/read_m8.py、analyze.py 核对 7919 青橙、7920 原色，7918 独立存档。passthrough.py 模拟 2/2，reuse.py 两轮 22,272 对零差异。
+- docs/PHASE4-M8-V1-ROUND2.md 与 docs/PHASE4-M8-V2-PLAN.md 完成。未构建、改写或部署新模块。
+
+### 2026-12-12 22:17 CST · M8 v2 离线审核，未装卡
+- build_m8.py、隔离 pytest -v 529 通过零跳过（M8 33），既有 18 脚本和本版 7 次 QEMU 冷启动通过。审核报告 docs/PHASE4-M8-V2-REVIEW.md。
+- M8-v2.wlcp 1385516 B SHA-256 61e802bac8a841d4635d91d072879b45b0aaffa1834fbc0a1a31c5314d4c2698。package_m8.py 后 ZIP SHA-256 434557dbcf9e15f1c4f249877a8862f2fdab5fed4625f59632f36872676a7d7e。
+- 解压清单 26/26，read_m8.py 重放 5 组 v2 及两轮 v1 通过。等亮度实验 0% 命中增加 5.17% 动态指令，未合入。无 v2 真机结论。
+
+### 2026-12-14 20:59 CST · M2.1 Liveview ISP 链路 + M2.2 `.cube` -> `NV65` 离线编译
+- 新增 `tests/test_photo_isp.py`（`LVIIP`/`LVMIPU` 全链 Unicorn bank 0/1）及 `tools/nv65_table.py --cube`（`tests/test_cube_nv65.py`）。
+- 未修改冻结中的 `m8.c`、`m8.py` 与 `outputs/phase4/m8-v2/`（ZIP SHA-256 保持 `434557db...`）。
+- 联合运行 `test_photo_isp.py test_cube_nv65.py test_nv65_bench.py test_m8.py`：63 passed, 0 failed, 0 skipped。
+
+### 2026-12-14 21:50 CST · M8 v2 首次真机实拍通过（DSC_7947 / DSC_7948）
+- 屏显 `WL B33 F4 S2 C01 ER 4D381008 P4 T2`；`M8.BIN` (`7012bbf4...`, 104,448 B) + `WL.LOG` (`cd9dd97a...`, 906 B) + `DSC_7947.JPG` (`51a5763e...`) + `DSC_7948.JPG` (`33ccd115...`) 归档至 `outputs/phase4/camera-baseline/m8-v2-r1-20261214/`。
+- `read_m8.py` 退出 0：`DSC_7947` 抽样 `0/11,136` 错误，`jpeg_mae=0.296`，`mae_against_source=10.736`，`codec_valid=1 / codec_status=0 / codec_bytes=3,293,330`，Pool 8 `2->1->2` 平衡。
+- 全帧 `2,643.8 ms`（搬运 `400.7` / LUT `2,003.1` / 写回 `215.3` / 抽样 `23.6 ms`，余量 `836.1 ms`）；四等分均衡但各段峰值达 2–4 ms，定位总耗时中约 `0.64 s` 为均匀 RTOS 抢占。
+- 第 2 张 `DSC_7948` 干净透传（`redirected=0`、`codec_status=0`、`codec_bytes=3,145,556`）；同时捕获 `seq 5..8` 出现 `event_bits=3` (`bit0|bit1`) 硬件标志与 Pool 8 `free=1/reclaim=2`。
