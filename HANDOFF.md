@@ -172,8 +172,8 @@ outputs/phase3/lut-bench-v3/CPU640-v3-review.zip 共 717,113 B，SHA-256 0e99166
 在原生 Ubuntu 中克隆本仓库后，按以下步骤恢复本地工作环境（注意官方固件 `Z_fc_0181.bin` 因版权原因不入库，需从本机 Windows 分区或原目录复制过来）：
 
 ```bash
-git clone https://github.com/PtPPPPP/zfc-prism.git
-cd zfc-prism
+git clone https://github.com/PtPPPPP/zfc-prism.git zfc-prism-main
+cd zfc-prism-main
 
 # 1. 安装基础编译与交叉编译工具链
 sudo apt-get update
@@ -188,11 +188,12 @@ pip install -e ".[dev]"
 # 3. 放入你自己持有的官方 Z fc C 1.81 固件（SHA-256 e4cd838a...）
 cp /path/to/Z_fc_0181.bin inputs/Z_fc_0181.bin
 
-# 4. 验证环境与全套离线+真底包回归（预期全部 PASSED）
+# 4. 验证环境与原厂底包
 python -m zfc_prism verify-env
 python -m zfc_prism recon --firmware inputs/Z_fc_0181.bin --out outputs/recon.json
-pytest -v
 ```
+
+接下来按 [QEMU 换机还原与验证](integrations/zfc-qemu/README.md) 恢复同级的 `zfc-qemu`，准备原厂 EG 并验证启动和菜单。两个项目的目录名须与示例一致。完整 Python 回归命令为 `pytest -v`，部分媒体测试另需 [媒体工具及输入](docs/PHASE3-MEDIA.md)。
 
 ---
 
