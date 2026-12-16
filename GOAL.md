@@ -35,20 +35,20 @@ Deliver verified, SD-card-only (`A:\ZFC\WL.PAT`) Phase 3 extensions for the alre
 - [x] **M0 Gate Check**: `cd /home/ptp/Projects/ZFC/zfc-prism-main && .venv/bin/pytest -v` passes completely after edits.
 
 ### Milestone M1: Phase 3B — Gyroflow 6-Axis `ICM-42605` Telemetry (`imu-embedding`)
-- [ ] **M1.1 Static analysis & address mapping of `ICM-42605` and movie frame/clock hooks in stock EG (`inputs/Z_fc_0181.bin`)**:
-  - Disassemble `ACCEL_READ` (`0x1021911C`) and `IMU_INIT` (`0x1021959C`) for `selector == 1` (`[0xC1807DDC] == 1`) to verify I²C bus/address (`0x68`), `ICM-42605` power/gyro-enable (`PWR_MGMT0`), gyro ODR/FSR configuration (`GYRO_CONFIG0`), and raw register sequence (`0x1F..0x2A`).
-  - Locate and document exact EG VAs + instruction bytes for: movie record start, per-frame / sensor sample tick, movie record stop/close, and high-resolution hardware timer/clock counter in `docs/ZFC-C181-ADDRESS-MAP.md`.
+- [x] **M1.1 Static analysis & address mapping of `ICM-42605` and movie frame/clock hooks in stock EG (`inputs/Z_fc_0181.bin`)** *(offline disassembly complete; physical movie ISR/ODR readout pending camera capture)*:
+  - Disassembled `ACCEL_READ` (`0x1021911C`), `ICM_WRITE_REG` (`0x10219212`), `IMU_INIT` (`0x1021959C..0x1021975E`), `I2C_CHECK`/`I2C_XFER` (`0x101DCF30`/`0x101DCFAC`), `I2C_LL_XFER` (`0x1007F6F8`): `[0xC1807DDC]==1` selects `0x68`, `rx_len=6` stops at `0x24`, stock init never writes `0x4F` (`GYRO_CONFIG0`).
+  - Verified EG VAs & instruction bytes in `docs/ZFC-C181-ADDRESS-MAP.md`: `CLOCK_US` (`0x101D6708`, `CNTPCT/48`), `MOVIE_REC_RESET_SITE` (`0x102874D4`, 10 B), `MP4_SAMPLE_ENTRY` (`0x10449D06`, 12 B), `MP4_HEADER_BUILDER+8` (`0x102EC940`, 12 B), and `PAGE` (`0x104D030C`).
 - [x] **M1.2 Add controllable `ICM-42605` I²C (`0x68`) emulation to `zfc-qemu`**:
   - Extend `zfc-qemu/qemu/nikon-z30-display.c` so `I2C 0x68` register writes (config) and multi-byte reads (`0x1F..0x2A`) return deterministic simulated stationary & axis-rotation values instead of NACKing.
   - Ensure `zfc-qemu` builds cleanly and existing regressions (`verify.py`, `verify_firmware_update_qemu.py`, `verify_wlcp_qemu.py`, `verify_telemetry_qemu.py`) stay green.
-- [ ] **M1.3 Implement Phase 3B `WLCP` v2 card module & host pipeline**:
-  - Implement pure Keystone Thumb-2 (or verified ARM object) card feature under `zfc-prism-main/src/zfc_prism/` that samples timestamped 6-axis `ICM-42605` gyro/accel records during recording and emits strict 8.3 output on SD (`A:\ZFC\...`) compatible with `tools/embed_gyro.py` (or direct MOV `meta/gyrf` embedding, clearly documented).
+- [x] **M1.3 Implement Phase 3B `WLCP` v2 card module & host pipeline** *(card build + host `gyro_to_jsonl.py` offline complete; real-hardware `GYRO.TS6` capture + `MP4Box` MOV muxing pending physical SD/camera)*:
+  - Implemented `G1` (`src/media/gyro_rec.c`, `src/zfc_prism/loader/gyro_rec.py`, `tools/build_gyro_rec.py`, CLI `build-gyro-rec`): arms on start/first frame, buffers 64-bit `CNTPCT/48` microsecond + 12 B `ICM-42605` 20 B `GYRO.TS6` records in private DRAM (up to 4,096 records, zero SD I/O while recording), and exports `GYRO.TS6`/`GYRO.INF`/`WL.LOG` on Firmware Version page (`0x104D030C`).
   - [x] Convert indexed GYRO.BIN or clocked GYRO.TS6 to JSONL and verify MOV packet readback on a synthetic clip.
-  - [x] Add CLI builder command (e.g. `build-gyro-card` / `--features` option) writing outputs into `outputs/card/ZFC/`.
-- [ ] **M1.4 Full 3-Layer Verification of the final `WL.PAT`**:
-  - **L1**: `verify_build` / `unpack_wlcp` + Capstone full disassembly pass.
-  - **L2**: Unicorn unit tests verify gyro packet parsing, timestamp/frame handling, error-length guards, stack balance, and `R4–R11` preservation (and run `test_media_thumb.py` / `test_phase3_media_files.py`, reporting exact passed vs skipped counts).
-  - **L3**: Add `zfc-qemu/tests/verify_gyro_qemu.py` executing cold-boot `WL.PAT` load, triggering simulated stationary + rotated `I2C 0x68` sampling, verifying timestamped 3-axis sample readback, trilingual/menu display sanity, `Z30_LAB_UNMODELED == 0`, and `Z30_COPY_REJECT == 0`.
+  - [x] Add CLI builder command (`build-gyro-card` for startup burst + `build-gyro-rec` for `G1` recording-lifecycle capture).
+- [ ] **M1.4 Full 3-Layer Verification of the final `WL.PAT`** *(L1/L2/L3 offline emulation passed; real-hardware calibration capture & physical camera movie test pending SD card)*:
+  - [x] **L1**: `build_gyro_rec.py` + `unpack_wlcp` + Capstone full disassembly + 3-base relocations (`outputs/phase3/gyro-rec/G1.wlcp` = `86,092` B, SHA-256 `4e734236d2ffd3774f45379e5a73831509a22e747bb49a6294378943197ebdbb`).
+  - [x] **L2**: `tests/test_gyro_rec.py` (5/5) + `test_media_thumb.py` (2/2) + `test_gyro_to_jsonl.py` (9/9) + `test_movie_trace.py` (8/8) + `test_lut_combo.py` (3/3) + `test_phase3_media_files.py` (1/3 passed, 2 `test_gyro_mov_round_trip` skipped without `MP4Box`/`GYROFLOW_PROTO`).
+  - [x] **L3**: `tools/verify_gyro_rec_qemu.py` cold-boot QEMU regression (`idle` `ER=0x47310000`, `recording-lifecycle` `ER=0x4731100C`, 240 B `GYRO.TS6` -> 12 JSONL samples, `Z30_LAB_UNMODELED == 0`, `Z30_COPY_REJECT == 0`) + `zfc-qemu/tests/verify_gyro_qemu.py --clocked` green.
   - [x] Document hardware calibration capture steps (stationary + yaw/pitch/roll sequence) cleanly in `docs/PHASE3-MEDIA.md`.
 
 ### Milestone M2: Phase 3C — In-Camera 3D LUT (`photo-lut`)
@@ -377,3 +377,9 @@ These are the **only** conditions that pause work — everything else (offline s
 - 新增 `lut_combo.py` / `build_lut_combo.py` / `cli.py build-lut-card`：合并 `M9 + LV1`（6 处互不重叠 Hook，共享版本页导出 `M9.BIN` + `LVREF.BIN` 与单次 `WL.LOG` 追加）。
 - `COMBO.wlcp` `1,204,228` B（SHA-256 `ca3da5489ad5f8263223250f6fa0de4b872981bbe66e55c6d347f0002746242e`），25 处重定位、2 项 `on_load` 通过。
 - 联合 `pytest` 52/52 通过零跳过（`test_lut_combo.py` 等 6 套）；`verify_lut_combo_qemu.py` 两场景通过（`ER=0x434C1202`/`0x434C1102`，256/256 精确，`unmodeled=0`/`copy_reject=0`）。仅离线验证。
+
+### 2026-12-17 02:21 CST · M1 Phase 3B 录像生命周期陀螺仪卡 `G1` 离线门禁全过
+- 补全 `M1.1` 静态坐标（`0x10219212`/`0x101DCF30`/`0x101DCFAC`/`0x102874D4`/`0x10449D06`/`0x102EC940`），新增 [gyro_rec.c](zfc-prism-main/src/media/gyro_rec.c)（1,976 B Thumb-2）、[gyro_rec.py](zfc-prism-main/src/zfc_prism/loader/gyro_rec.py)、[build_gyro_rec.py](zfc-prism-main/tools/build_gyro_rec.py) 与 `zfc_prism build-gyro-rec`。
+- `G1.wlcp` `86,092` B（SHA-256 `4e734236d2ffd3774f45379e5a73831509a22e747bb49a6294378943197ebdbb`），13 重定位、4 编辑位、1 `on_load`，双基址编译一致、零 VFP/div/`__aeabi`。
+- L2 `test_gyro_rec.py` 5/5（含原厂 `0x102DF20C -> 0x10449D06` 透明挂钩与 `GYRO.TS6 -> gyro_to_jsonl.py`），联合 `pytest` **28 passed, 2 skipped**（仅缺 `MP4Box`/`GYROFLOW_PROTO` 跳过 MOV 封装）。
+- L3 `verify_gyro_rec_qemu.py` 双场景通过（`idle` `0x47310000`、`recording-lifecycle` `0x4731100C`、240 B `GYRO.TS6` -> 12 JSONL、`unmodeled=0`/`copy_reject=0`），`verify_gyro_qemu.py --clocked` 退出 0。仅离线仿真，真机录像标定待 SD 卡。

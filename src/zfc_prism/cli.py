@@ -21,7 +21,7 @@ from .loader.firmware_banner import install_firmware_banner, install_minimal_cav
 from .diagnostics import analyze_nor_boot
 from .loader.nor_diag import install_nor_diag
 from .loader.gyro_card import install_gyro_card
-from .loader import lv_lut, m9
+from .loader import gyro_rec, lv_lut, m9
 from .loader.lut_combo import LV1_SOURCES, M9_SOURCES, compile_thumb_kernel, install_combo
 from .plan import Plan
 from .platform.zfc_181 import RESIDENT_CAVE_BASE, RESIDENT_CAVE_END, UPDATE_FILENAME, sha256
@@ -287,6 +287,54 @@ def _cmd_build_gyro_card(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_build_gyro_rec(args: argparse.Namespace) -> int:
+    fw_path = pathlib.Path(args.firmware)
+    if not fw_path.exists():
+        print(f"Firmware not found: {fw_path}", file=sys.stderr)
+        return 2
+    raw = fw_path.read_bytes()
+    if len(raw) == 35_021_690 and (
+        args.no_hash_check or sha256(raw) == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
+    ):
+        stock_eg = raw
+    else:
+        try:
+            _, stock_eg = _load_stock_container_and_eg(args)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+    max_samples = int(args.max_samples)
+    i2c_base = int(args.i2c_base, 0)
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    kernel, symbols = gyro_rec.compile_g1_kernel(repo_root / "src/media")
+
+    blob, patch = build_card_patch(
+        stock_eg,
+        resident_id=DEFAULT_RESIDENT_ID,
+        features=[lambda p: gyro_rec.install(p, kernel, symbols, max_samples=max_samples, i2c_base=i2c_base)],
+        strict=not args.no_hash_check,
+    )
+    unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
+
+    out_path = pathlib.Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(blob)
+    summary = {
+        "out": str(out_path),
+        "bytes": len(blob),
+        "sha256": sha256(blob),
+        "resident_id": hex(patch.resident_id),
+        "max_samples": max_samples,
+        "i2c_base": hex(i2c_base),
+        "relocs_count": len(patch.relocs),
+        "edits_count": len(patch.edits),
+        "init_offsets": [hex(x) for x in patch.init],
+    }
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
 def _cmd_build_probe(args: argparse.Namespace) -> int:
     try:
         stock_bin, stock_eg = _load_stock_container_and_eg(args)
@@ -505,6 +553,19 @@ def main(argv: list[str] | None = None) -> int:
     p_gyro.set_defaults(no_banner=True)
     p_gyro.add_argument("--out", required=True, help="Output WL.PAT file path (e.g. outputs/card/ZFC/WL.PAT)")
     p_gyro.set_defaults(func=_cmd_build_gyro_card)
+
+    p_grec = sub.add_parser(
+        "build-gyro-rec",
+        help="Build Phase 3B recording-lifecycle ICM-42605 gyro WL.PAT (A:\\ZFC\\GYRO.TS6)",
+    )
+    p_grec.add_argument("--firmware", required=True, help="Path to Z_fc_0181.bin or raw stock EG (.bi)")
+    p_grec.add_argument("--tables", help="Optional path to XOR tables JSON")
+    p_grec.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
+    p_grec.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
+    p_grec.add_argument("--max-samples", default=str(gyro_rec.DEFAULT_MAX_SAMPLES), help="Private DRAM ring capacity (default: 4096)")
+    p_grec.add_argument("--i2c-base", default=hex(gyro_rec.DEFAULT_I2C_BASE), help="I2C MMIO base address (default: 0x2C019000)")
+    p_grec.add_argument("--out", required=True, help="Output WL.PAT file path (e.g. outputs/phase3/gyro-rec/G1.wlcp)")
+    p_grec.set_defaults(func=_cmd_build_gyro_rec)
 
     p_probe = sub.add_parser(
         "build-probe",

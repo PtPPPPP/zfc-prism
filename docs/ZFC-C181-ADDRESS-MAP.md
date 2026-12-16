@@ -175,6 +175,19 @@ NOR 偏移 0x00..0x1f 为 ARM 小端向量头，0x20..0x38 为前七项引用的
 
 在散列匹配的原厂 EG 中，选择值为 1 时，0x1021914e 设置起始寄存器 0x1f，0x10219162 设置从地址 0x68，0x1021916e 设置长度 6。因此这笔事务止于 ACCEL_DATA_Z0。0x10219722 与 0x1021973a 依次选择 ACCEL_CONFIG0、PWR_MGMT0，待写的数据字节分别来自运行期参数表的 +0xec、+0xf0。参数表经过多次解引用，DIAG 未记录当时的表值。此次检查没有取得录像期间 GYRO_CONFIG0 的读回值、总线物理通道或与视频帧配对的计数器。QEMU 的通道选择、配置和回放顺序均由测试设定。
 
+#### M1.1 静态反汇编补全（2026-12-17）
+
+| 符号 | EG VA | 长度 / 签名 | 已实证行为与寄存器语义 |
+|---|---:|---|---|
+| `ACCEL_READ` | `0x1021911C` | Thumb | `r4 = 0xC1807DDC`（`[r4]=1` 选 `0x68`，否则 `0x1D`；`[r4+0x2C]` 为 `bus<<16 \| bit`）；调 `I2C_CHECK` (`0x101DCF30`) 后构造 20 B 事务块（`rx_len=6` 仅读 `0x1F..0x24`），调 `I2C_XFER` (`0x101DCFAC`) 最多重试 3 次。 |
+| `ICM_WRITE_REG` | `0x10219212` | Thumb `(reg, buf, len)` | 读取 `[0xC1807DDC+0x2C]`，经 `0x101DCF30` / `0x101DCFAC` 写从地址 `0x68`/`0x1D`（最多 3 次重试）。 |
+| `IMU_INIT` | `0x1021959C..0x1021975E` | Thumb | 依次写 `0x11`、`0x13`、`0x4C`、`0x76`、`0x53`、`0x50`（`ACCEL_CONFIG0`）、`0x4E`（`PWR_MGMT0`），10 ms 延时 (`0x10217026`) 后经 `0x10219438` 注册；原厂不写 `0x4F`（`GYRO_CONFIG0`）。 |
+| `I2C_CHECK` / `I2C_RELEASE` / `I2C_XFER` | `0x101DCF30` / `0x101DCF72` / `0x101DCFAC` | Thumb | 先取 `bus = handle >> 16` 互斥锁 (`0x101988E4`/`0x101988DE`)，再分派底层 `0x1007F604` / `0x1007F6F8`。QEMU `ZFC_ICM42605_BUS=1` 映射 MMIO `0x2C019000` (`0x2C018000..0x2C01BFFF`)。 |
+| `CLOCK_US` | `0x101D6708` | Thumb `(uint64_t *out)` | `MRRC p15,0` 读 64 位 `CNTPCT` 经 `0x1027C9C8` 除以 48，输出小端微秒时间戳。 |
+| `MOVIE_REC_RESET_SITE` | `0x102874D4` | Thumb, 10 B | 录像服务命令 2/3 分支复位调用：`bl #0x102efe3e; movs r0, #0; bl #0x1045d2f0`（返回 `0x102874DE`）。注意不可直接补丁 `0x102874A0`（`0x102874A6` 为多处 `beq/b` 跳板目标）。 |
+| `MP4_SAMPLE_ENTRY` | `0x10449D06` | Thumb, 12 B | 视频单样本记账入口：`push.w {r0-r11,lr}; sub sp,#0xc; mov r6,r2; movs r4,r0; mov sl,r1`（返回 `0x10449D12`）；`[ctx+0x464]` 在递增前为当前 0-based 样本索引。 |
+| `MP4_HEADER_BUILDER + 8` | `0x102EC940` | Thumb, 12 B | `beq` 之后的 4 字节对齐块：`bl #0x102ec808; mov r1,r5; mov r0,r4; bl #0x102ec628`（返回 `0x102EC94C`）。 |
+
 ### C 1.81 录像候选与采样时钟复核（2026-12-11 21:36 CST）
 
 | EG VA | Thumb 指令字节 | 已确认的作用 |
