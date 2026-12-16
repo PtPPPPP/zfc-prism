@@ -17,7 +17,7 @@ TEXT_OFFSET = 14848
 LUT_OFFSET = 1024
 
 
-def install(plan, kernel, symbols):
+def install(plan, kernel, symbols, *, install_page: bool = True):
     arena = plan.alloc(bytes(ARENA), name="lv_arena")
     lut_path = plan.alloc(b"A:\\ZFC\\LVLUT.BIN\0", name="lv_lut_path")
     ref_path = plan.alloc(b"A:\\ZFC\\LVREF.BIN\0", name="lv_ref_path")
@@ -72,18 +72,19 @@ def install(plan, kernel, symbols):
     plan.alloc(hook_code, is_code=True, thumb=True, name="lv_mipu_hook")
     plan.edit(LV_SITE, jump(LV_SITE, hook_addr, length=10), "lv_mipu_hook", expected=expected, is_code=True, thumb=True)
 
-    _entry(
-        plan,
-        PAGE,
-        "push.w {r4-r11,lr}; sub sp,#0x54; mov.w r11,#0;",
-        f"""
-        push.w {{r0-r12,lr}};
-        {constant('r0', arena)}
-        {constant('r1', ref_path)}
-        {constant('r2', log_path)}
-        {invoke(m['lv_export'])}
-        {constant('r1', ZfcLoaderConfig().page0_record + 32)} str r0,[r1];
-        pop.w {{r0-r12,lr}};
-        """,
-        "lv_page",
-    )
+    if install_page:
+        _entry(
+            plan,
+            PAGE,
+            "push.w {r4-r11,lr}; sub sp,#0x54; mov.w r11,#0;",
+            f"""
+            push.w {{r0-r12,lr}};
+            {constant('r0', arena)}
+            {constant('r1', ref_path)}
+            {constant('r2', log_path)}
+            {invoke(m['lv_export'])}
+            {constant('r1', ZfcLoaderConfig().page0_record + 32)} str r0,[r1];
+            pop.w {{r0-r12,lr}};
+            """,
+            "lv_page",
+        )

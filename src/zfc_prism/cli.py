@@ -21,6 +21,8 @@ from .loader.firmware_banner import install_firmware_banner, install_minimal_cav
 from .diagnostics import analyze_nor_boot
 from .loader.nor_diag import install_nor_diag
 from .loader.gyro_card import install_gyro_card
+from .loader import lv_lut, m9
+from .loader.lut_combo import LV1_SOURCES, M9_SOURCES, compile_thumb_kernel, install_combo
 from .plan import Plan
 from .platform.zfc_181 import RESIDENT_CAVE_BASE, RESIDENT_CAVE_END, UPDATE_FILENAME, sha256
 from .recon.probe_eg import run_recon
@@ -334,6 +336,105 @@ def _cmd_analyze_nor(args: argparse.Namespace) -> int:
     return 1 if diag is not None and not report["diag"]["consistent"] else 0
 
 
+def _cmd_build_lut_card(args: argparse.Namespace) -> int:
+    fw_path = pathlib.Path(args.firmware)
+    if not fw_path.exists():
+        print(f"Firmware not found: {fw_path}", file=sys.stderr)
+        return 2
+    raw = fw_path.read_bytes()
+    if len(raw) == 35_021_690 and (args.no_hash_check or sha256(raw) == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"):
+        stock_eg = raw
+    else:
+        try:
+            _, stock_eg = _load_stock_container_and_eg(args)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    media_dir = repo_root / "src/media"
+    if args.mode in ("combo", "m9"):
+        m9_kernel, m9_syms = compile_thumb_kernel(
+            media_dir, M9_SOURCES, "m9_call", ("m9_init", "m9_done", "m9_bind", "m9_start", "m9_export")
+        )
+    if args.mode in ("combo", "lv1"):
+        lv_kernel, lv_syms = compile_thumb_kernel(
+            media_dir, LV1_SOURCES, "lv_hook", ("lv_init", "lv_hook", "lv_export")
+        )
+
+    if args.mode == "combo":
+        features = [lambda p: install_combo(p, m9_kernel, m9_syms, lv_kernel, lv_syms)]
+    elif args.mode == "m9":
+        features = [lambda p: m9.install(p, m9_kernel, m9_syms)]
+    else:
+        features = [lambda p: lv_lut.install(p, lv_kernel, lv_syms)]
+
+    blob, patch = build_card_patch(
+        stock_eg,
+        resident_id=DEFAULT_RESIDENT_ID,
+        features=features,
+        strict=not args.no_hash_check,
+    )
+    unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
+
+    out_dir = pathlib.Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    wl_path = out_dir / "WL.PAT"
+    wl_path.write_bytes(blob)
+
+    files_meta: dict[str, dict[str, object]] = {
+        "WL.PAT": {"path": str(wl_path), "bytes": len(blob), "sha256": sha256(blob)}
+    }
+
+    if args.cube:
+        cube_path = pathlib.Path(args.cube)
+        if not cube_path.exists():
+            print(f".cube file not found: {cube_path}", file=sys.stderr)
+            return 2
+        tools_dir = str(repo_root / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        try:
+            import fit_liveview_lut
+            import nv65_table
+        except ImportError as exc:
+            print(f"--cube requires numpy/tools ({exc})", file=sys.stderr)
+            return 2
+
+        if args.mode in ("combo", "m9"):
+            lut65_bytes = nv65_table.pack_cube(cube_path)
+            lut65_path = out_dir / "LUT65.BIN"
+            lut65_path.write_bytes(lut65_bytes)
+            files_meta["LUT65.BIN"] = {
+                "path": str(lut65_path),
+                "bytes": len(lut65_bytes),
+                "sha256": sha256(lut65_bytes),
+            }
+        if args.mode in ("combo", "lv1") and not args.no_lvlut:
+            lvlut_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(cube_path)
+            lvlut_path = out_dir / "LVLUT.BIN"
+            lvlut_path.write_bytes(lvlut_bytes)
+            files_meta["LVLUT.BIN"] = {
+                "path": str(lvlut_path),
+                "bytes": len(lvlut_bytes),
+                "sha256": sha256(lvlut_bytes),
+                "fit_metrics": lv_metrics,
+            }
+
+    manifest = {
+        "mode": args.mode,
+        "resident_id": hex(patch.resident_id),
+        "relocs_count": len(patch.relocs),
+        "edits_count": len(patch.edits),
+        "init_count": len(patch.init),
+        "files": files_meta,
+    }
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(manifest, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="zfc-prism", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -421,6 +522,20 @@ def main(argv: list[str] | None = None) -> int:
     p_an.add_argument("--nor", required=True, help="Path to NORBOOT.BIN (131072 bytes)")
     p_an.add_argument("--diag", help="Optional path to DIAG.TXT")
     p_an.set_defaults(func=_cmd_analyze_nor)
+
+    p_lut = sub.add_parser(
+        "build-lut-card",
+        help="Build unified/standalone Phase 3C WL.PAT and optional LUT65.BIN / LVLUT.BIN from Adobe .cube",
+    )
+    p_lut.add_argument("--firmware", required=True, help="Path to Z_fc_0181.bin or raw stock EG (.bi)")
+    p_lut.add_argument("--tables", help="Optional path to XOR tables JSON")
+    p_lut.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
+    p_lut.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
+    p_lut.add_argument("--out-dir", required=True, help="Output directory for WL.PAT, LUT files, and manifest.json")
+    p_lut.add_argument("--mode", choices=("combo", "m9", "lv1"), default="combo", help="Card module mode (default: combo)")
+    p_lut.add_argument("--cube", help="Optional Adobe .cube file to compile into LUT65.BIN / LVLUT.BIN")
+    p_lut.add_argument("--no-lvlut", action="store_true", help="Omit LVLUT.BIN even when --cube is passed (capture LVREF.BIN cleanly)")
+    p_lut.set_defaults(func=_cmd_build_lut_card)
 
     args = ap.parse_args(argv)
     return args.func(args)

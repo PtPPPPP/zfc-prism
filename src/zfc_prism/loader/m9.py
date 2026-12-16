@@ -13,7 +13,7 @@ ARENA = 81408
 WIRE_SIZE = 4096
 
 
-def install(plan, kernel, symbols, offsets=None):
+def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
     arena_size = (offsets or {}).get("arena", ARENA)
     wire_offset = (offsets or {}).get("wire", WIRE_OFFSET)
     readback_offset = (offsets or {}).get("readback", READBACK_OFFSET)
@@ -116,16 +116,17 @@ def install(plan, kernel, symbols, offsets=None):
         ldr.w r0,[r9,#24]; {go(DONE + 10)}
         """,
     )
-    _entry(
-        plan,
-        PAGE,
-        "push.w {r4-r11,lr}; sub sp,#0x54; mov.w r11,#0;",
-        f"""
-        push.w {{r0-r12,lr}};
-        {constant('r1', path)} {constant('r2', log)}
-        {call('m9_export')}
-        {constant('r1', ZfcLoaderConfig().page0_record + 32)} str r0,[r1];
-        pop.w {{r0-r12,lr}};
-        """,
-        "m9_page",
-    )
+    if install_page:
+        _entry(
+            plan,
+            PAGE,
+            "push.w {r4-r11,lr}; sub sp,#0x54; mov.w r11,#0;",
+            f"""
+            push.w {{r0-r12,lr}};
+            {constant('r1', path)} {constant('r2', log)}
+            {call('m9_export')}
+            {constant('r1', ZfcLoaderConfig().page0_record + 32)} str r0,[r1];
+            pop.w {{r0-r12,lr}};
+            """,
+            "m9_page",
+        )

@@ -73,6 +73,7 @@ Deliver verified, SD-card-only (`A:\ZFC\WL.PAT`) Phase 3 extensions for the alre
     - [x] Added Adobe `.cube` to `NV65` direct compiler (`tools/nv65_table.py --cube`) verified byte-exact on 17³ identity/nonlinear and within error <= 2 on 33³ in `tests/test_cube_nv65.py`.
   - Implement in-camera LUT processing hook(s) using Keystone Thumb-2/ARM and expose via CLI (`build-lut-card` or unified card builder).
     - [x] Implemented `M9` (`src/media/m9.c`, `src/zfc_prism/loader/m9.py`, `tools/build_m9.py`, `tools/read_m9.py`) supporting unlimited M-size shots, runtime `A:\ZFC\LUT65.BIN` (`1,099,012` B) loading, Pool 9 slot rotation, `event_bits & 1`, and 256-sample `M9.BIN` audit; passed Unicorn (`tests/test_m9.py`) and QEMU cold-boot (`tools/verify_m9_qemu.py`). Offline verified only (real camera pending).
+    - [x] Unified `M9 + LV1` combo card (`src/zfc_prism/loader/lut_combo.py`, `tools/build_lut_combo.py`) & `python -m zfc_prism build-lut-card` CLI (`combo` | `m9` | `lv1`, optional `--cube` + `--no-lvlut`), passed Unicorn (`tests/test_lut_combo.py`, `ER=0x434C1202`/`0x434C1102`) & QEMU cold-boot (`tools/verify_lut_combo_qemu.py`). Offline verified only.
 - [ ] **M2.3 Full 3-Layer Verification of the final `WL.PAT`**:
   - [x] 合成输入子项。原厂消息重复提交验证，QEMU 配置与启动，主机 JPEG 编码与虚拟 FAT 回读，三语菜单和模块散列核对。未覆盖实机快门和硬件编码。
   - **L1 & L2**: `pytest` + Unicorn tests compare in-camera ARM LUT output against `tools/preview_lut.py` reference for both an **identity LUT** and a **nonlinear LUT** (verifying dimensions, stride, range, max RGB8 delta, stack & `R4–R11` preservation).
@@ -371,3 +372,8 @@ These are the **only** conditions that pause work — everything else (offline s
 - 新增 `lv_lut.c` / `lv_lut.py` / `build_lv_lut.py` / `fit_liveview_lut.py`：在 `0x100AA71A` 仅重定向瞬态 `mipu_desc` 指针至 `A:\ZFC\LVLUT.BIN`（`5,120` B），不改动原厂 `hl_params`，并导出 `4,096` B `A:\ZFC\LVREF.BIN`。
 - `LV1.wlcp` `17,640` B（SHA-256 `cf32601558163b8f9dfc922e0f0c9bcb981157b6ed8229b8c03c377dc07ed79e`），双基址一致、零 VFP/NEON/aeabi，9 处重定位通过。
 - 联合 `pytest` 49/49 通过零跳过；`verify_lv_lut_qemu.py` 冷启动两场景通过（`ER=0x4C562000`/`0x4C561001`、`unmodeled=0`、`copy_reject=0`）。仅离线验证，寄存器位打包精度待真机 `LVREF.BIN` 实采核校。
+
+### 2026-12-17 02:09 CST · 合一 M9+LV1 统一卡模块与 `build-lut-card` CLI
+- 新增 `lut_combo.py` / `build_lut_combo.py` / `cli.py build-lut-card`：合并 `M9 + LV1`（6 处互不重叠 Hook，共享版本页导出 `M9.BIN` + `LVREF.BIN` 与单次 `WL.LOG` 追加）。
+- `COMBO.wlcp` `1,204,228` B（SHA-256 `ca3da5489ad5f8263223250f6fa0de4b872981bbe66e55c6d347f0002746242e`），25 处重定位、2 项 `on_load` 通过。
+- 联合 `pytest` 52/52 通过零跳过（`test_lut_combo.py` 等 6 套）；`verify_lut_combo_qemu.py` 两场景通过（`ER=0x434C1202`/`0x434C1102`，256/256 精确，`unmodeled=0`/`copy_reject=0`）。仅离线验证。

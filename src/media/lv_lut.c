@@ -309,7 +309,7 @@ U lv_export(struct lv_box *x, U ref_path, U log_path) {
 
     if (!BYTE(0xc180ffe4)) { er |= 0x300u; goto done; }
     if (!binary_ref(x, ref_path)) er |= 0x100u;
-    if (!x->logged) {
+    if (log_path && !x->logged) {
         if (summary_lv(x, log_path)) x->logged = 1;
         else er |= 0x200u;
     }
