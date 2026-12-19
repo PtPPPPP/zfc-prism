@@ -1,0 +1,73 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="title desc">
+  <title id="title">zfc-prism</title>
+  <desc id="desc">Nikon Z fc C 1.81. A silver camera with a spectrum of light crossing the lens.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".3">
+      <stop stop-color="#10191f"/><stop offset="1" stop-color="#22363b"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="0" y2="1">
+      <stop stop-color="#fff7e2"/><stop offset=".14" stop-color="#c9cec7"/>
+      <stop offset=".75" stop-color="#ede8d9"/><stop offset="1" stop-color="#989f9e"/>
+    </linearGradient>
+    <radialGradient id="glass" cx=".45" cy=".4" r=".65">
+      <stop stop-color="#080e15"/><stop offset=".45" stop-color="#163a43"/>
+      <stop offset=".74" stop-color="#33746f"/><stop offset="1" stop-color="#101921"/>
+    </radialGradient>
+    <pattern id="grip" width="6" height="6" patternUnits="userSpaceOnUse">
+      <rect width="6" height="6" fill="#182027"/>
+      <path d="M1 2h2m1 3h2" stroke="#374349" stroke-width="1.6"/>
+    </pattern>
+    <pattern id="dial" width="5" height="12" patternUnits="userSpaceOnUse">
+      <rect width="5" height="12" fill="#c3c8c4"/><path d="M1 0v12" stroke="#505d61" stroke-width="2"/>
+    </pattern>
+    <g id="ticks" stroke="#c9d2cc" stroke-width="1.5">
+      <path d="M0-88v9M0 88v-9M88 0h-9M-88 0h9"/>
+      <path d="M0-88v5M0 88v-5M88 0h-5M-88 0h5" transform="rotate(10)"/>
+      <path d="M0-88v5M0 88v-5M88 0h-5M-88 0h5" transform="rotate(20)"/>
+    </g>
+  </defs>
+  <rect width="1200" height="300" fill="url(#bg)"/>
+  <g fill="none" stroke="#698287" opacity=".32">
+    <circle cx="932" cy="169" r="143"/><circle cx="932" cy="169" r="176"/>
+    <circle cx="932" cy="169" r="219"/><circle cx="932" cy="169" r="270"/>
+  </g>
+  <g font-family="DejaVu Sans Mono, monospace" font-size="21" letter-spacing="3">
+    <text x="68" y="75" fill="#bcd1ca">NIKON Z fc <tspan fill="#fcb968">/</tspan> C 1.81</text>
+    <text x="62" y="181" fill="#fff5df" font-family="DejaVu Sans, sans-serif" font-size="112" font-weight="bold" letter-spacing="-6">zfc<tspan fill="#fcb968">-</tspan>prism</text>
+    <text x="68" y="248" fill="#bcd1ca" font-size="19">EXPEED 6 <tspan fill="#fcb968">/</tspan> SD CARD EXTENSIONS</text>
+  </g>
+  <path d="M626 169h315" stroke="#ffe2ab" stroke-width="3"/>
+  <g stroke="#0d141a" stroke-width="3" stroke-linejoin="round">
+    <path d="M736 117h-16v14h16m378-14h16v14h-16" fill="none" stroke="#b0b6b1" stroke-width="6"/>
+    <path d="M753 90V70h44v20m15 0V63h52v27m145 0V62h61v28" fill="url(#dial)"/>
+    <path d="M762 70v-7h26v7m24-7v-5h52v5m145-1v-5h61v5m-156-17v-9h37v9" fill="#e9e7da"/>
+    <path d="M746 84h125l25-39h72l25 39h108q14 0 14 14v143q0 13-14 13H746q-14 0-14-13V98q0-14 14-14Z" fill="url(#metal)"/>
+    <rect x="732" y="122" width="383" height="119" rx="4" fill="url(#grip)"/>
+    <path d="M884 79h96l-16-27h-64Z" fill="#1d282e"/>
+    <path d="m919 72 13-15 13 15Z" fill="none" stroke="#f6c57b" stroke-width="2"/>
+    <circle cx="798" cy="105" r="10" fill="#344047"/><circle cx="798" cy="105" r="4" fill="#ea815e"/>
+    <rect x="752" y="154" width="46" height="59" rx="6" fill="#10191f" stroke="#505b5a" stroke-width="2"/>
+    <path d="M762 169h26m-26 7h26m-26 7h26m-26 7h26m-26 7h26" stroke="#424e50"/>
+    <circle cx="1058" cy="163" r="12" fill="url(#metal)"/>
+    <circle cx="1058" cy="163" r="7" fill="#233238"/>
+  </g>
+  <text x="1050" y="113" font-family="DejaVu Sans, sans-serif" font-size="24" font-style="italic" font-weight="bold" fill="#162228">Z fc</text>
+  <g transform="translate(932 169)">
+    <circle r="103" fill="#10181e" stroke="#0c1115" stroke-width="5"/>
+    <circle r="98" fill="#28323a" stroke="url(#metal)" stroke-width="5"/>
+    <circle r="92" fill="#141e25" stroke="#040c11" stroke-width="3"/>
+    <use xlink:href="#ticks"/><use xlink:href="#ticks" transform="rotate(30)"/><use xlink:href="#ticks" transform="rotate(60)"/>
+    <circle r="75" fill="#0a1016" stroke="#647272" stroke-width="2"/>
+    <circle r="66" fill="url(#glass)" stroke="#2c4145" stroke-width="4"/>
+    <circle r="49" fill="none" stroke="#80b1a8" stroke-opacity=".55"/>
+    <circle r="35" fill="#0a161e"/><circle r="26" fill="#050d11"/>
+    <path d="M-47-28Q-26-63 15-54Q-23-54-47-28" fill="#e5f4df"/>
+    <ellipse cx="-27" cy="-28" rx="15" ry="7" transform="rotate(-33 -27 -28)" fill="#bcdfce" opacity=".57"/>
+  </g>
+  <g opacity=".91">
+    <path d="M932 169 1200 181v23Z" fill="#6dd8c1"/>
+    <path d="M932 169 1200 204v23Z" fill="#f6ce72"/>
+    <path d="M932 169 1200 227v23Z" fill="#fa9459"/>
+    <path d="M932 169 1200 250v23Z" fill="#e35f51"/>
+  </g>
+</svg>
