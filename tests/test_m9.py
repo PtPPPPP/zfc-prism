@@ -349,6 +349,21 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     pri_calls = []
     current_event_bits = 1
     lose_completion = False
+    simulate_concurrent_p8 = False
+
+    def external_take_pool8():
+        free_count = struct.unpack("<I", e.read(A + 28, 4))[0]
+        assert free_count == 1, free_count
+        node = struct.unpack("<I", e.read(A + 20, 4))[0]
+        nxt, prv = struct.unpack("<II", e.read(node, 8))
+        e.write(prv, words(nxt))
+        e.write(nxt + 4, words(prv))
+        e.write(A + 28, words(0))
+        act_root = A + 32
+        act_tail = struct.unpack("<I", e.read(act_root + 4, 4))[0]
+        e.write(node, words(act_root, act_tail))
+        e.write(act_tail, words(node))
+        e.write(act_root + 4, words(node))
 
     def hook(cpu, pc, size, unused):
         nonlocal held, t, frees, available
@@ -409,6 +424,8 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
                 if lose_completion:
                     ret = 0
                 else:
+                    if simulate_concurrent_p8:
+                        external_take_pool8()
                     e.write(c, words(current_event_bits))
                     e.write(result + 0x90, words(3_200_000))
                     e.write(result + 0x98, words(0x60001))
@@ -444,27 +461,48 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
 
     e._uc.hook_add(UC_HOOK_MEM_WRITE, mem_write, begin=0x24072004, end=0x24072007)
 
-    def shoot_m(src_y: int, event_bits: int, pool8_free: int, lost: bool = False):
-        nonlocal current_event_bits, lose_completion
+    def shoot_m(src_y: int, event_bits: int, pool8_free: int, lost: bool = False, concurrent_p8: bool = False):
+        nonlocal current_event_bits, lose_completion, simulate_concurrent_p8
         current_event_bits = event_bits
         lose_completion = lost
+        simulate_concurrent_p8 = concurrent_p8
         set_pool8_free(e, pool8_free)
         e.write(DESC, struct.pack("<BxHH6x4I", 1, w, h, pitch, pitch, src_y, src_y + GAP) + bytes(196))
         e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
 
-    # Shot 1: SRC0, event_bits=1, pool8_free=2 -> PUBLISHED + pixels match reference
-    shoot_m(SRC0, 1, 2)
+    # Shot 1: SRC0, event_bits=1, pool8_free=2 -> PUBLISHED + pixels match reference.
+    # For M10, reproduce DSC_8106 real-hardware concurrent Pool 8 borrow (2->1->0, return->1, error=2):
+    # M10 must record error=2 WITHOUT quarantining!
+    shoot_m(SRC0, 1, 2, concurrent_p8=ml)
     assert tasks[-1] == (DST, DST + GAP)
     assert pack(e.read(DST, pitch * h)) + pack(e.read(DST + GAP, pitch * h)) == expected0
-    assert frees == 1 and e.read(A + 28, 4) == words(2)
+    assert frees == 1 and e.read(A + 28, 4) == words(1 if ml else 2)
     if "nv65_cached_pairs" in m:
         slots = struct.unpack("<65536H", e.read(m["lut"]+0x110000, 131072))
         assert sorted(k for k in slots if k) == list(range(1216, 1920))
         assert all(slots[k] >= 1216 for k in (0x8080, 0xff00, 0x00ff))
 
     # Shot 2: SRC1, event_bits=3 (DSC_7948 real-hardware flag!) -> ALSO PUBLISHED!
+    # For M10, verify thumbnail + overlapping main m9_start do NOT clobber Shot 2 pairing.
     e.write(DST, b"\x55" * span)
-    shoot_m(SRC1, 3, 1 if ml else 2)
+    if ml:
+        current_event_bits = 3
+        lose_completion = False
+        simulate_concurrent_p8 = False
+        msg_main, msg_thumb, msg_other = 0x32000000, 0x32001000, 0x32002000
+        thumb_desc, other_desc = 0x32003000, 0x32004000
+        e.write(DESC, struct.pack("<BxHH6x4I", 1, w, h, pitch, pitch, SRC1, SRC1 + GAP) + bytes(196))
+        e.write(thumb_desc, struct.pack("<BxHH6x4I", 1, 640, 424, 640, 640, SRC2, SRC2 + 271360) + bytes(196))
+        e.write(other_desc, struct.pack("<BxHH6x4I", 1, w, h, pitch, pitch, SRC2, SRC2 + GAP) + bytes(196))
+        e.write(msg_main, bytes(12) + words(0x1021640B, 0x42181801, DESC, 0))
+        e.write(msg_thumb, bytes(12) + words(0x1021640B, 0x42181801, thumb_desc, 0))
+        e.write(msg_other, bytes(12) + words(0x1021640B, 0x42181801, other_desc, 0))
+        e.call_thumb(m["m9_start"], (m["arena"], msg_main), max_insns=0)
+        e.call_thumb(m["m9_start"], (m["arena"], msg_thumb), max_insns=0)
+        e.call_thumb(m["m9_start"], (m["arena"], msg_other), max_insns=0)
+        e.call_thumb(0x10216314, (msg_main,), max_insns=0)
+    else:
+        shoot_m(SRC1, 3, 2)
     target = spare if ml else DST
     assert tasks[-1] == (target, target + GAP)
     assert pack(e.read(target, pitch*h)) + pack(e.read(target+GAP, pitch*h)) == expected1
@@ -508,6 +546,7 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     assert parsed["shots"][2]["status"] == 2  # POOL_LOW
 
     if ml:
+        assert parsed["shots"][0]["error"] == 2 and parsed["shots"][0]["returned"] == 1
         assert [r["ml"]["pool"] for r in parsed["shots"]] == [8,16,16,8]
         assert parsed["shots"][1]["ml"]["caller_rows"] == 3712
         assert parsed["shots"][1]["ml"]["ready"] == 2

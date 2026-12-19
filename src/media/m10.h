@@ -18,11 +18,34 @@ struct ml_diag {
 };
 struct ml {
     U callback,init,task[32],config[8];
+    U q_wr,q_msg[4];
+    T q_at[4];
     _Alignas(64) U gate,next,stop,table,stride,lease;
     struct ml_diag d,log[16];
 };
 _Static_assert(sizeof(struct ml)<=1536,"private area");
 static struct ml *ml_of(struct m9_box *x) { return (struct ml *)(x+1); }
+static void ml_enqueue(struct m9_box *x,U msg) {
+    if(RD(msg+16)!=OP || RD(msg+12)!=0x1021640b) return;
+    U d=RD(msg+20),w=HALF(d+2),h=HALF(d+4);
+    if((w!=W || h!=H) && (w!=LW || h!=LH)) return;
+    struct ml *p=ml_of(x);
+    U s=p->q_wr++&3u;
+    p->q_at[s]=lb2_now(5);
+    __atomic_store_n(&p->q_msg[s],msg,__ATOMIC_RELEASE);
+}
+static int ml_dequeue(struct m9_box *x,U msg,T *at) {
+    if(RD(msg+12)!=0x1021640b || RD(msg+16)!=OP) return 0;
+    struct ml *p=ml_of(x);
+    for(U i=0;i<4;i++) {
+        if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg) {
+            *at=p->q_at[i];
+            __atomic_store_n(&p->q_msg[i],0,__ATOMIC_RELEASE);
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static int has_spare(struct m9_box *x) { return ml_of(x)->lease!=0; }
 static U p16_ok(void) {

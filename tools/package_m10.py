@@ -8,8 +8,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "outputs/phase4/m10"
 ZIP = OUT / "M10-review.zip"
-EXPECTED_BYTES = 2_057_152
-EXPECTED_SHA = "466735484fbe0d15ef559e08318d7b2ed27e3e3c2e59640100e590fdd434506e"
+EXPECTED_BYTES = 2_057_296
+EXPECTED_SHA = "0ef7913002b17d1a1807607fe6ca9feb09b5caaeb620049ea67b9f3e5cdb4a55"
 EXPECTED_SCENARIOS = ("no-lut", "multi-cube", "identity", "m-cube", "l-identity")
 
 

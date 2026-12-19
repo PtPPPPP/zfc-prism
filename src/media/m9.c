@@ -228,13 +228,21 @@ static void release(struct m9_box *x) {
     x->j.return_us+=(U)(lb2_now(15)-t);
 }
 
+#ifdef M10
+static void ml_enqueue(struct m9_box *,U);
+static int ml_dequeue(struct m9_box *,U,T *);
+#endif
 void m9_start(struct m9_box *x,U msg) {
+#ifdef M10
+    ml_enqueue(x,msg);
+#else
     if(RD(msg+16)==OP && RD(msg+12)==0x1021640b) {
         x->queued=0;
         x->queued_at=lb2_now(5);
         barrier();
         x->queued=msg;
     }
+#endif
 }
 
 static U expired(struct m9_box *x,T t) {
@@ -408,12 +416,21 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     j->index=x->cur_seq;
 
     U paired=0;
+#ifdef M10
+    T q_at=0;
+    if(ml_dequeue(x,msg,&q_at) && a>=q_at && a-q_at<8000000u) {
+        j->age=(U)(a-q_at);
+        x->start=a;
+        paired=1;
+    }
+#else
     if(x->queued==msg && RD(msg+12)==0x1021640b && op==OP) {
         barrier();
         x->start=x->queued_at;
         x->queued=0;
         paired=1;
     }
+#endif
 
     if(x->quarantined) {
         j->status=NO_COMPLETION; x->skipped_error++;
@@ -474,7 +491,13 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
                 }
             }
             release(x);
+#ifdef M10
+            /* Error bit 2 (returned != before) is informational under concurrent
+             * multi-shot activity; quarantine only on structural/free errors. */
+            if(j->ownership!=RETURNED || (j->error&~2u)) x->quarantined=1;
+#else
             if(j->ownership!=RETURNED || j->error) x->quarantined=1;
+#endif
         }
     }
 
