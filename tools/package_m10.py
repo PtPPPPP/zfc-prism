@@ -8,8 +8,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "outputs/phase4/m10"
 ZIP = OUT / "M10-review.zip"
-EXPECTED_BYTES = 2_057_096
-EXPECTED_SHA = "69576c4b1d0d5d739f9af4a05a679c0633e1ab599bbe8262ce22dc57cc7818fe"
+EXPECTED_BYTES = 2_057_152
+EXPECTED_SHA = "466735484fbe0d15ef559e08318d7b2ed27e3e3c2e59640100e590fdd434506e"
 EXPECTED_SCENARIOS = ("no-lut", "multi-cube", "identity", "m-cube", "l-identity")
 
 
@@ -51,6 +51,7 @@ def main() -> None:
         if s["label"] == "no-lut":
             assert s["er"] == "0x4d392000" and s["header"]["published_m"] == 0
             assert s["lut_check"] is None
+            assert all(sh["pri_calls"] == [] for sh in s["shots"])
         else:
             assert s["er"] == "0x4d391002" and s["header"]["published_m"] == 2
             lc = s["lut_check"]
@@ -66,6 +67,11 @@ def main() -> None:
                 ml = r["ml"]
                 assert ml["caller_rows"] + ml["helper_rows"] == ml["height"]
                 assert r["error"] == 0 and r["ownership"] == 2
+            for shot_info in s["shots"]:
+                if shot_info["w"] in (4176, 5568):
+                    assert shot_info["pri_calls"] == [[0, 40], [0, 0]], shot_info
+                else:
+                    assert shot_info["pri_calls"] == [], shot_info
     assert total_published == 8
 
     assert len(rb) == 5

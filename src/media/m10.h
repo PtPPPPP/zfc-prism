@@ -7,6 +7,9 @@
 #define P16_END 0xe55e8000u
 #define OWNER_TAG 0x4d4c5041u
 #define CHUNK 16u
+#define WORK_PRI 40u
+/* Stock chg_pri syscall wrapper at 0x10035e48 is ARM mode (no | 1u!). */
+static inline U set_pri(U pri) { return ((U(*)(U,U))(uintptr_t)0x10035e48)(0,pri); }
 _Static_assert(LW*LH==GAP && GAP*2==BLOCK, "L geometry");
 _Static_assert(P16==0xc1d8cde0u+16*0x2f70u, "pool 16");
 struct ml_diag {
@@ -75,7 +78,7 @@ static void start_helper(struct ml *p) {
     if(p->init || p->d.caller_cpu>1) return;
     p->init=2;
     U *c=p->config,*task=p->task;
-    c[0]=2-p->d.caller_cpu; c[1]=29; c[2]=4096;
+    c[0]=2-p->d.caller_cpu; c[1]=WORK_PRI; c[2]=4096;
     c[4]=0x2d43465a; c[5]=0x0054554c;
     FN2(0x10198aac)(PTR(task+8),PTR(c+4));
     if((int)task[8]<=0) return;
@@ -146,9 +149,10 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
     dsb();
     t=lb2_now(8);
     if(t<=b || t-b>=2000 || expired(x,t)) return BENCH_TIMEOUT;
+    set_pri(WORK_PRI);
     d->palette=m9_prepare_rows(x,src_uv,table,d->width);
     T ready=lb2_now(17);
-    if(ready<t || expired(x,ready)) return TIMEOUT;
+    if(ready<t || expired(x,ready)) { set_pri(0); return TIMEOUT; }
     d->prepare_us=(U)(ready-t);
     p->next=0; p->stop=0; p->table=table;
     if(p->init==1 && p->config[0]==2-d->caller_cpu) {
@@ -161,6 +165,7 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
     U pending=1;
     __atomic_compare_exchange_n(&p->gate,&pending,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     while(__atomic_load_n(&p->gate,__ATOMIC_ACQUIRE)) CALL(0x10217026,1);
+    set_pri(0);
     d->joined=1;
     T end=lb2_now(10);
     d->process_us=(U)(end-ready);

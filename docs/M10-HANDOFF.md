@@ -34,6 +34,12 @@
 - 双核分工：`caller_cpu=1` 处理 `1,872` 行、`helper_cpu=0` 处理 `1,840` 行（`ready=1`、`joined=1`），`palette=704`；`prepare_us=20,720`、`process_us=1,835,382`、`elapsed_us=1,856,436`（**1.856 s**，余量 `1,623.6 ms`）、`orig_us=52,125`。
 - **尚未真机验证**：阶段 B（L/M 快速双拍与 Pool 16 实机借还）、同场景原色对照以及机内 LUT 槽位/选单 UI。不得从单张结果推出双拍或连拍稳定。
 
+## 阶段 B 双拍重启取证与 M10 v2（2026-12-19）
+
+M10 v1（`69576c4b...`，备份于 `outputs/phase4/m10-v1-69576c4b/`）在阶段 B 快速双拍后卡顿并重启，重启后屏显 `WL B05 F4 S2 C01 ER 4D391000 P4 T2`。只读归档位于 `outputs/phase4/camera-baseline/m10-r2-double-reboot-20261219/`：`DSC_8103.JPG`（`7,276,017` B，`c6416bca...`，EXIF `20:48:03.30` / mtime `20:48:06.18`）与 `DSC_8104.JPG`（`6,829,351` B，`51ac5626...`，EXIF `20:48:08.72` / mtime `20:48:11.07`）均 `ffmpeg_rc=0` 完整解码且**均已套用非线性 LUT**（`main` vs `LUT(preview)` `mae=1.16`/`1.10`，vs 未调色预览 `7.33`/`7.27`）。
+
+反汇编确认双核硬件看门狗（`DEBUGWDG` `0x0426C000`，优先级 `39`）与 `EXMCUSRV`（CPU0 优先级 `30`）被 M10 v1（CPU1 `16` / CPU0 `29` 满载零让出）饿死；重启后 `M9.BIN` 已覆盖，不完全排除第 2 张 Pool 16 次生因素。**M10 v2**（`2,057,152` B，SHA-256 `466735484fbe0d15ef559e08318d7b2ed27e3e3c2e59640100e590fdd434506e`）将 `ZFC-LUT` 改为优先级 `40` 并在 `process()` 中用 ARM 模式 `chg_pri`（`0x10035E48`）切换 `40 -> 0`（恢复 `16`），已过 L1、L2（全量 `554 passed, 2 skipped, 0 failed`）与 L3 QEMU 5 场景 + 冷启动 MMU（详见 [PHASE4-M10-REVIEW.md](PHASE4-M10-REVIEW.md)）。**尚未写卡或真机复测，等待机主批准。**
+
 ## 接手后下一步
 
 已完成双核等待、`p->gate` / RTOS ABI / ROM L1 MMU（`0x14426` Shareable、`0x14422` 非缓存）与 Pool 16 生命周期静态审计（未发现阻塞性缺陷，未修改源码），全量离线 `pytest` 通过（`554 passed, 2 skipped, 0 failed`，2 项跳过为既有的 `test_gyro_mov_round_trip`），已恢复并保留原 `M10.wlcp`（`69576c4b1d0d5d739f9af4a05a679c0633e1ab599bbe8262ce22dc57cc7818fe`）与 `static.json`（`1e7fb75c2036fe57ed498f22a68b7ee30f6c9687f4deb13bf4096ae52ceb5d9f`），生成审核包 `outputs/phase4/m10/M10-review.zip`（SHA-256 `743c797838ac410ed1ed5a2a64192950edefa0ae40a7a03f1936646d2122f78c`）以及 [审核报告](PHASE4-M10-REVIEW.md) 与 [实拍操作卡](M10-CHECKLIST.md)。

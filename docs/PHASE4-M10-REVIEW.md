@@ -1,6 +1,6 @@
 # M10 审核报告 · Z fc C 1.81（全尺寸 L 直出、双核分工与 Pool 16 备用池）
 
-**仅供离线审核，尚未装卡或实拍。** 候选模块 [M10.wlcp](outputs/phase4/m10/M10.wlcp) 与 CLI 产物 [WL.PAT](outputs/phase4/m10/cli/ZFC/WL.PAT) 逐字节一致，共 `2,057,096` B，SHA-256 为 `69576c4b1d0d5d739f9af4a05a679c0633e1ab599bbe8262ce22dc57cc7818fe`。配套合成非线性测试表 `LUT65.BIN` 为 `1,099,012` B，SHA-256 为 `eb11869541f228725fd4d9ef63e4003bfdad1064b0db664016060fc5463ac3bd`（按零 `.bin` 规则未放入审核 ZIP，可通过 `build-lut-card --mode m10` 复现）。未修改测试卡、正式卡、常驻 `EG198581.BIN` 或 NOR 区域。
+**仅供离线审核，尚未装卡或实拍（M10 v2 双核优先级 40 修复版）。** 候选模块 [M10.wlcp](outputs/phase4/m10/M10.wlcp) 与 CLI 产物 [WL.PAT](outputs/phase4/m10/cli/ZFC/WL.PAT) 逐字节一致，共 `2,057,152` B，SHA-256 为 `466735484fbe0d15ef559e08318d7b2ed27e3e3c2e59640100e590fdd434506e`。配套合成非线性测试表 `LUT65.BIN` 为 `1,099,012` B，SHA-256 为 `eb11869541f228725fd4d9ef63e4003bfdad1064b0db664016060fc5463ac3bd`（按零 `.bin` 规则未放入审核 ZIP，可通过 `build-lut-card --mode m10` 复现）。上一版 M10 v1（`69576c4b...`）完整备份于 `outputs/phase4/m10-v1-69576c4b/`。未修改测试卡、正式卡、常驻 `EG198581.BIN` 或 NOR 区域。
 
 ## 一　双核等待、`p->gate` 同步与 MMU 一致性审计
 
@@ -40,12 +40,12 @@
 
 本节仅覆盖上述确切字节。**QEMU 与 Unicorn 的输入、时钟和硬件编码完成事件均为合成模拟，零真机验证。**
 
-- **L1 静态门禁（`evidence/static.json`）**：双地址编译一致，`kernel_bytes = 7,344`（`kernel_sha256 = 9c39abd58eb88b2b18d0bcfb26b4c3da3c9eaad2b17a7a383f7d4e8b660f63a2`），`relocations = 20`，`init_count = 1`，5 个安装点（`0x102163bc`, `0x10216346`, `0x102162ce`, `0x1021611e`, `0x104d030c`）与全部代码段反汇编通过，无 VFP/NEON/`__aeabi` 助手。
+- **L1 静态门禁（`evidence/static.json`）**：双地址编译一致，`relocations = 20`，`init_count = 1`，5 个安装点与全部代码段反汇编通过，无 VFP/NEON/`__aeabi` 助手；反汇编确认三处 `blx 0x10035e48`（偶数地址 ARM 模式调用 `chg_pri`）。
 - **L2 Unicorn 与全量回归（`evidence/targeted.log`、`evidence/tests.json`）**：
-  - 定向回归 `13 passed`（L 帧双平面逐字节匹配、首张池 8 / 第二张池 16、低余量/无表/异常长度/错误头/丢失完成与源图保护）。
-  - 全量 `pytest`（本地 ARM 工具链已加入 `PATH`）：**`554 passed, 2 skipped, 0 failed`**（2 项跳过为既有的 `test_phase3_media_files.py::test_gyro_mov_round_trip[False/True]`，因未设置 `GYROFLOW_PROTO`）；运行前后复核 `M10.wlcp` 与 `cli/ZFC/WL.PAT` SHA-256 均未改变。
+  - 定向回归 `13 passed`（L 帧双平面逐字节匹配、首张池 8 / 第二张池 16、ARM `CPSR.T == 0` 且 `pri_calls == [(0, 40), (0, 0)] * 4`、缺表不调用 `chg_pri`、低余量/异常长度/错误头/丢失完成与源图保护）。
+  - 全量 `pytest`（本地 ARM 工具链已加入 `PATH`）：**`554 passed, 2 skipped, 0 failed`**（2 项跳过为既有的 `test_phase3_media_files.py::test_gyro_mov_round_trip[False/True]`，因未设置 `GYROFLOW_PROTO`）；运行前后复核 `M10.wlcp` 与 `cli/ZFC/WL.PAT` SHA-256 均为 `46673548...`。
 - **L3 QEMU 冷启动（`evidence/qemu-complete.json`、`evidence/readback.json`、`evidence/mmu.json`）**：
-  - 5 个场景（`no-lut`, `multi-cube`, `identity`, `m-cube`, `l-identity`）覆盖英/简中/繁中三语；4 个有表场景共 `8/8` 模拟主图发布，256 对采样校验 `0` 失配，每组第 2 张在人为占用池 8 至余 1 后改借池 16（`6 -> 5 -> 6`），全部 `joined == 1`、`caller_rows + helper_rows == height`、`copy_reject == 0`、`unmodeled == 0`。
+  - 5 个场景（`no-lut`, `multi-cube`, `identity`, `m-cube`, `l-identity`）覆盖英/简中/繁中三语；4 个有表场景共 `8/8` 模拟主图发布，256 对采样校验 `0` 失配，每组第 2 张在人为占用池 8 至余 1 后改借池 16（`6 -> 5 -> 6`），全部 `joined == 1`、`caller_rows + helper_rows == height`（L `848/2864`、M `640/2144`）、实机 RTOS `chg_pri` 观察 `[(0, 40), (0, 0)]` 且 `config[1] == task[2] == 40`、`copy_reject == 0`、`unmodeled == 0`。
   - 独立冷启动页表校验 `startup == "S=01\r\n"`，Pool 8/9/16 属性均为 `0x14422`、`aliases == 0`。
   - 注：`M10` 的 `lut_us` 含 `prepare_us` 与 `process_us`，请勿直接与旧版单核 LUT 净耗时对比；`Z30` 主图时间也不可与 QEMU 时钟比较。
 
@@ -76,3 +76,21 @@ python3 tools/read_m9.py --bin /path/to/M9.BIN --log /path/to/WL.LOG --table /pa
   - 双核分工：`caller_cpu = 1`（`1,872` 行）/ `helper_cpu = 0`（`1,840` 行），`ready = 1`，`joined = 1`，`palette = 704`。
   - 墙钟耗时：`prepare_us = 20,720 µs`，`process_us = 1,835,382 µs`，`lut_us = 1,856,102 µs`，`elapsed_us = 1,856,436 µs`（1.856 s，距 `3.48 s` 截止余量 `1,623.6 ms`），`orig_us = 52,125 µs`。
 - **未验证边界**：阶段 B（L/M 快速双拍与 Pool 16 真机借还）以及机内 LUT 选表/预览 UI 尚未验证，不可由单张 L 实拍外推连拍稳定。
+
+## 六　阶段 B（M10 v1 双拍重启）取证与 M10 v2 优先级 40 修复（2026-12-19）
+
+1. **只读取证（`outputs/phase4/camera-baseline/m10-r2-double-reboot-20261219/`）**：
+   - 两张 L 原片均完整写入且 `ffmpeg -v error` 退出 0：
+     - `DSC_8103.JPG`：`7,276,017` B（`c6416bca...`），EXIF `20:48:03.30`，SD mtime `20:48:06.18`（`+2.88 s`）；像素对齐比较 `main` vs `LUT(preview)` **`mae=1.16`**（vs 未调色预览 `7.33`）。
+     - `DSC_8104.JPG`：`6,829,351` B（`51ac5626...`），EXIF `20:48:08.72`，SD mtime `20:48:11.07`（`+2.35 s`）；`main` vs `LUT(preview)` **`mae=1.10`**（vs 未调色预览 `7.27`）。
+   - **结论**：两张全尺寸 L 主图在重启前均已实际套用非线性 LUT、完成编码并落盘；重启后进版本页覆盖了 `M9.BIN`（`1f262c39...`）与 `WL.LOG`（`8900fc3f...`，`ER 4D391000`），因此重启前的 Pool 8 / Pool 16 遥测未保留。
+2. **静态根因（`eg1985_018100.bi` 反汇编）**：
+   - 双核硬件看门狗（`0x10054D32` / `0x10054D66` -> `"DEBUGWDG"` `0xC18FAF60` -> `0x0426C000`，复位路径 `0x1005493C -> 0x1017D1BC -> 0xC2A80053`）要求 **CPU0 与 CPU1 的喂狗任务及监控任务均运行在优先级 `39`（`0x27`）**。
+   - 辅 MCU 通信 `EXMCUSRV` 运行于 CPU0 优先级 `30`，`STOMAIN=32`、`CARDSRV=34`；CPU1 上 `FILESRV`/`CARDPS0=28`、`ARM926Ma=30`。
+   - M10 v1（`69576c4b...`）让 `IMPJPGEN`（CPU1，原厂优先级 `16`）与 `ZFC-LUT`（CPU0，优先级 `29`）在约 `1.86 s/张` 的满载循环中零让出运行，双拍时饿死双核优先级 `28..39` 的系统与喂狗任务，引发卡顿并触发看门狗重启。
+   - **坦诚边界**：因重启前 `M9.BIN` 被覆盖，在 M10 v2 真机复测前，不能 100% 排除第 2 张 Pool 16 相关的次生硬件因素。
+3. **M10 v2 修复方案（`src/media/m10.h`）**：
+   - 效仿原厂长耗时 CPU 段落做法（`0x101cceb0` / `0x101cd090`），通过 ARM 模式系统调用 `chg_pri`（`0x10035E48`，**无 `| 1u`**）：
+     - 辅助任务 `ZFC-LUT` 优先级从 `29` 改为 **`40`（`WORK_PRI`）**；
+     - `process()` 在借池与微基准完成后（**不持任何池锁**）调用 `chg_pri(0, 40)`，在 `while(gate)` 汇合完成后及 `m9_prepare_rows` 后的提前超时分支均调用 `chg_pri(0, 0)` 恢复原厂基准优先级 `16`。
+   - M10 v2 已过全部离线三层门禁，**尚未写卡或真机复测**，等待机主批准部署验证。

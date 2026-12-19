@@ -7,6 +7,7 @@ import struct
 import pytest
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import (
+    UC_ARM_REG_CPSR,
     UC_ARM_REG_LR,
     UC_ARM_REG_PC,
     UC_ARM_REG_R0,
@@ -345,6 +346,7 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     held = False
     frees = 0
     tasks = []
+    pri_calls = []
     current_event_bits = 1
     lose_completion = False
 
@@ -352,7 +354,12 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         nonlocal held, t, frees, available
         a, b, c, d = [cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
         ret = 1
-        if pc == CLOCK:
+        if pc == 0x10035E48:
+            # Must be entered in ARM state (CPSR.T == 0).
+            assert (cpu.reg_read(UC_ARM_REG_CPSR) & 0x20) == 0, "chg_pri called in Thumb mode!"
+            pri_calls.append((a, b))
+            ret = 0
+        elif pc == CLOCK:
             tag = cpu.reg_read(4)
             t += {8: 100, 9: 500, 10: 3100, 11: 640, 12: 20}.get(tag, 4)
             e.write(a, struct.pack("<Q", t))
@@ -413,6 +420,7 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
 
     for pc in (
+        0x10035E48,
         CLOCK, 0x10198aac, 0x100cc318, 0x100cc1ee, 0x100cc264, 0x1021558a,
         0x101988FA,
         0x101988DE,
@@ -503,12 +511,15 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         assert [r["ml"]["pool"] for r in parsed["shots"]] == [8,16,16,8]
         assert parsed["shots"][1]["ml"]["caller_rows"] == 3712
         assert parsed["shots"][1]["ml"]["ready"] == 2
+        assert pri_calls == [(0, 40), (0, 0)] * 3, pri_calls
     # Shot 5: lost completion -> quarantine, never returns block, Shot 6 safely passthroughs
     shoot_m(SRC1, 1, 2, lost=True)
     assert e.read(A + 28, 4) == words(1)
     assert frees == (2 if ml else 3)
     shoot_m(SRC2, 1, 2)
     assert tasks[-1] == (SRC2, SRC2 + GAP)
+    if ml:
+        assert pri_calls == [(0, 40), (0, 0)] * 4, pri_calls
     er2 = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
     assert er2 == 0x4D391803
 
@@ -523,6 +534,8 @@ def test_missing_lut_passthrough(stock, artifact):
     def hook(cpu, pc, size, unused):
         nonlocal t
         a, b, c, d = [cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
+        if pc == 0x10035E48:
+            raise AssertionError("chg_pri must not be called when LUT is missing")
         if pc == CLOCK:
             t += 10
             e.write(a, struct.pack("<Q", t))
@@ -549,6 +562,7 @@ def test_missing_lut_passthrough(stock, artifact):
         cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
 
     for pc in (
+        0x10035E48,
         CLOCK,
         quality,
         0x101988FA,

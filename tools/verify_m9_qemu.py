@@ -6,7 +6,7 @@ import struct
 import tempfile
 import types
 
-from build_m9 import OUT, build
+from build_m9 import OUT, ROOT, build
 from nv65_table import pack_cube, cube17, pack
 import read_m9
 from verify_photo_table_qemu import (
@@ -155,11 +155,15 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
             put(desc, buf + bytes(224 - len(buf)))
             put(raw, bytes(12) + words(0x1021640B, 0x42181801, desc, 0))
             bound = []
+            pri_calls = []
 
             def capture(remote, r):
                 nonlocal clock
                 pc = int(r["r15"], 16)
                 a, b, c, d = (int(r[f"r{k}"], 16) for k in range(4))
+                if pc == 0x10035E48:
+                    pri_calls.append((a, b))
+                    return {}
                 if pc == m["lb2_stamp"]:
                     tag = int(r["r4"], 16)
                     clock += {8: 75, 9: 580, 10: 3000, 11: 570, 12: 10}.get(tag, 4)
@@ -188,6 +192,7 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
                 seconds=200,
                 observe=[
                     m["lb2_stamp"],
+                    *([0x10035E48] if ml else []),
                     0x1019F13A,
                     0x1019F238,
                     0x1011AB88,
@@ -225,7 +230,14 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
                         assert mem(bound[0][1], 128) == mem(src + GAP, 128)
             else:
                 assert bound == [[src, src + gap]], bound
-            shot_results.append(dict(w=w, h=h, bound=bound[0], evt_flags=evt_flags))
+            if ml:
+                if lut_bytes is not None and w == w_main:
+                    assert pri_calls == [(0, 40), (0, 0)], pri_calls
+                    assert word(m["ml_state"] + 140) == 40
+                    assert word(m["ml_state"] + 16) == 40
+                else:
+                    assert pri_calls == [], pri_calls
+            shot_results.append(dict(w=w, h=h, bound=bound[0], evt_flags=evt_flags, pri_calls=pri_calls))
 
         put(0xC1809064, orig)
         s.input(0x10126782, [src_pool, src2])
@@ -333,6 +345,37 @@ def main():
             summary["scenarios"].append(run_scenario(out, blob, plan, "m-cube", LANGUAGES[0], lut_bytes))
             summary["scenarios"].append(run_scenario(out, blob, plan, "l-identity", LANGUAGES[2], ident))
     (folder / "qemu.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    if args.m10:
+        (folder / "qemu-complete.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+        readback = []
+        table_map = {
+            "no-lut": None,
+            "multi-cube": lut_bytes,
+            "identity": ident,
+            "m-cube": lut_bytes,
+            "l-identity": ident,
+        }
+        for sc in summary["scenarios"]:
+            label = sc["label"]
+            img = out / f"{label}.img"
+            fs = Fat32Disk(img)
+            wl_log = fs.read_file("ZFC", "WL.LOG")
+            m9_bin = fs.read_file("ZFC", "M9.BIN")
+            tbl = table_map[label]
+            rep = read_m9.parse_bin(m9_bin, table=tbl)
+            read_m9.verify_log_line(wl_log, rep)
+            readback.append(
+                dict(
+                    scenario=label,
+                    input_sha256=sha256(fs.read_file("ZFC", "WL.PAT")).hexdigest(),
+                    table_sha256=sha256(fs.read_file("ZFC", "LUT65.BIN")).hexdigest() if tbl is not None else None,
+                    wl_log_bytes=len(wl_log),
+                    status=wl_log[:6].decode("ascii"),
+                    source=f"../{img.relative_to(ROOT.parent)}",
+                    report=rep,
+                )
+            )
+        (folder / "readback.json").write_text(json.dumps(readback, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
 
