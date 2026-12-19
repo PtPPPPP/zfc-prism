@@ -24,7 +24,7 @@ STATUS_NAMES = [
     "布局不匹配",
 ]
 OWNERSHIP_NAMES = ["未借", "在用", "已还", "待还", "隔离"]
-LUT_STATUS_NAMES = ["UNINIT", "READY", "MISSING", "BAD_SIZE", "IO_ERR"]
+LUT_STATUS_NAMES = ["UNINIT", "READY", "MISSING", "BAD_SIZE", "IO_ERR", "BAD_HEADER"]
 
 HEADER_FIELDS = (
     "magic",
@@ -124,6 +124,20 @@ def parse_bin(data: bytes, table: bytes | None = None) -> dict:
 
     n_rec = min(hdr["n_records"], 16)
     shots = [decode_shot(words[16 + i * 16 : 32 + i * 16]) for i in range(n_rec)]
+    if words[784] == 0x30314c4d:
+        fields = ("width", "height", "pool", "caller_rows", "helper_rows", "caller_cpu",
+                  "helper_cpu", "ready", "palette", "prepare_us", "process_us", "joined")
+        for i, shot in enumerate(shots):
+            start = 785 + i * len(fields)
+            diag = dict(zip(fields, words[start:start+len(fields)], strict=True))
+            shot["ml"] = diag
+            if shot["status"] == 1 and (
+                (diag["width"], diag["height"]) not in ((4176, 2784), (5568, 3712))
+                or diag["pool"] not in (8, 16) or not diag["joined"]
+                or diag["caller_rows"] + diag["helper_rows"] != diag["height"]
+                or (diag["helper_rows"] and diag["helper_cpu"] == diag["caller_cpu"])
+            ):
+                raise ValueError("Invalid M10 publication record")
     raw_pairs = words[272 : 272 + 512]
     sample_pairs = [(raw_pairs[2 * i], raw_pairs[2 * i + 1]) for i in range(256)]
 

@@ -7,7 +7,7 @@ import tempfile
 import types
 
 from build_m9 import OUT, build
-from nv65_table import pack_cube
+from nv65_table import pack_cube, cube17, pack
 import read_m9
 from verify_photo_table_qemu import (
     Fat32Disk,
@@ -122,17 +122,35 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
         put(y1 + GAP, bytes((128 + ((i * 11) & 63)) for i in range(S * 8)))
         put(y2, bytes((32 + (i * 23)) & 255 for i in range(S * 8)))
         put(y2 + GAP, bytes((96 + ((i * 7) & 63)) for i in range(S * 8)))
+        ml = "ml_state" in m
+        w_main,h_main,stride = (5568,3712,5568) if ml and label not in ("identity", "m-cube") else (W,H,S)
+        adaptive = "nv65_cached_pairs" in m
+        if adaptive:
+            # Seed the actual survey locations, including different palettes on back-to-back shots.
+            for src, chroma in ((y1, bytes([128, 128])), (y2, bytes([110, 116]))):
+                step = h_main // 16 if ml else 96
+                for row in range(step//2, h_main, step):
+                    put(src + GAP + row * stride, chroma * (w_main // 2))
+                put(src, bytes(range(64, 192)))
+                put(src + GAP, chroma * 64)
         put(0xC1809064, words(0, ctx, table) + bytes(20))
         put(table, words(0, 0, 0x10054DB3))
 
         clock = 2**32 - 10000
         if lut_bytes is not None:
-            shots = [(W, H, S, GAP, y1, 1), (640, 424, 640, 271360, 0xCEA00000, 1), (W, H, S, GAP, y2, 3)]
+            shots = [(w_main, h_main, stride, GAP, y1, 1), (640, 424, 640, 271360, 0xCEA00000, 1), (w_main, h_main, stride, GAP, y2, 3)]
         else:
-            shots = [(W, H, S, GAP, y1, 1)]
+            shots = [(w_main, h_main, stride, GAP, y1, 1)]
 
         shot_results = []
+        def pool_call(fn, *args):
+            return int(s.input(fn, list(args))["registers"]["r0"], 16)
         for w, h, pitch, gap, src, evt_flags in shots:
+            pressure = ml and src == y2
+            if pressure:
+                spare_before = pool_call(0x100cc318, 16, 0x276c000)
+                held = [pool_call(0x10126776, pool, 0) for _ in range(2)]
+                assert all(held) and word(pool+28) == 1
             buf = struct.pack("<BxHH6x4I", 1, w, h, pitch, pitch, src, src + gap)
             put(desc, buf + bytes(224 - len(buf)))
             put(raw, bytes(12) + words(0x1021640B, 0x42181801, desc, 0))
@@ -183,10 +201,28 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
                 capture=capture,
             )
             assert not res["observation_limit_reached"]
+            if pressure:
+                assert word(pool+28) == 1
+                assert pool_call(0x100cc318,16,0x276c000) == spare_before
+                for handle in reversed(held):
+                    pool_call(0x10126782, pool, handle)
             assert word(pool + 28) == 3
-            if lut_bytes is not None and w == W:
-                assert len(bound) == 1 and bound[0][0] in (0xEF56A800, 0xF1CD6800, 0xF4442800) and bound[0][1] == bound[0][0] + GAP, bound
-                assert mem(bound[0][0], 128) != mem(src, 128)
+            if lut_bytes is not None and w == w_main:
+                assert len(bound)==1 and bound[0][1]==bound[0][0]+GAP, bound
+                if pressure:
+                    assert 0xd4e00000 <= bound[0][0] <= 0xe55e8000 - 2*GAP
+                else:
+                    assert bound[0][0] in (0xEF56A800, 0xF1CD6800, 0xF4442800)
+                same = mem(bound[0][0], 128) == mem(src, 128)
+                assert same == (label in ("identity","l-identity"))
+                if adaptive:
+                    key = 0x8080 if src == y1 else 0x746e
+                    idx = m["lut"] + 0x110000
+                    assert int.from_bytes(mem(idx + key * 2, 2), "little") == 1216
+                    if src == y2:
+                        assert mem(idx + 0x8080 * 2, 2) == bytes(2)
+                    if same:
+                        assert mem(bound[0][1], 128) == mem(src + GAP, 128)
             else:
                 assert bound == [[src, src + gap]], bound
             shot_results.append(dict(w=w, h=h, bound=bound[0], evt_flags=evt_flags))
@@ -247,6 +283,12 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
         assert parsed["header"]["published_m"] == 2
         assert parsed["lut_check"]["table_hash_match"] is True
         assert parsed["lut_check"]["sample_mismatches"] == 0
+        if ml:
+            detail = [sh["ml"] for sh in parsed["shots"]]
+            assert [d["pool"] for d in detail] == [8,16], detail
+            assert all(d["height"] == h_main and d["width"] == w_main for d in detail)
+            assert all(d["helper_rows"] > 0 and d["caller_rows"] > 0 for d in detail), detail
+            print(label, detail, flush=True)
     else:
         assert parsed["header"]["lut_status"] == 2
         assert parsed["header"]["published_m"] == 0
@@ -258,7 +300,9 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
         label=label,
         lang=lang,
         er=hex(er),
+        screen_sha256=sha256(png.read_bytes()).hexdigest(),
         shots=shot_results,
+        records=parsed["shots"],
         header=parsed["header"],
         lut_check=parsed["lut_check"],
         wl_log=log_info["line"],
@@ -269,13 +313,26 @@ def run_scenario(out: Path, blob: bytes, plan, label: str, lang_spec, lut_bytes:
 
 
 def main():
-    blob, plan, _ = build()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument("--m10", action="store_true")
+    args = parser.parse_args()
+    folder = OUT.with_name("m10") if args.m10 else OUT.with_name("m9-adaptive") if args.adaptive else OUT
+    blob, plan, _ = build(folder, adaptive=args.adaptive, ml=args.m10)
     out = Path(tempfile.mkdtemp(prefix="m9-qemu-", dir=QEMU / ".local"))
     lut_bytes = make_test_cube(out / "test_warm33.cube")
     r_missing = run_scenario(out, blob, plan, "no-lut", LANGUAGES[0], None)
     r_multi = run_scenario(out, blob, plan, "multi-cube", LANGUAGES[1], lut_bytes)
     summary = dict(wlcp_sha256=sha256(blob).hexdigest(), scenarios=[r_missing, r_multi])
-    (OUT / "qemu.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    if args.adaptive or args.m10:
+        ident = pack(cube17("identity"))
+        summary["scenarios"].append(run_scenario(out, blob, plan, "identity", LANGUAGES[2], ident))
+        assert len({r["screen_sha256"] for r in summary["scenarios"]}) == 3
+        if args.m10:
+            summary["scenarios"].append(run_scenario(out, blob, plan, "m-cube", LANGUAGES[0], lut_bytes))
+            summary["scenarios"].append(run_scenario(out, blob, plan, "l-identity", LANGUAGES[2], ident))
+    (folder / "qemu.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
 

@@ -20,6 +20,7 @@ def compile_thumb_kernel(
     files: tuple[str, ...] | list[str],
     entry_symbol: str,
     keep_symbols: tuple[str, ...] | list[str],
+    *, adaptive: bool = False, ml: bool = False,
 ) -> tuple[bytes, dict[str, int]]:
     """Compile freestanding Thumb-2 kernel at dual bases and verify zero VFP/div/__aeabi."""
     versions = []
@@ -33,6 +34,8 @@ def compile_thumb_kernel(
                     "arm-none-eabi-gcc",
                     "-mcpu=cortex-a9",
                     "-mthumb",
+                    *(["-DM9_ADAPTIVE"] if adaptive else []),
+                    *(["-DM10", "-Wl,-u,ml_worker"] if ml else []),
                     "-mfloat-abi=soft",
                     "-O2",
                     "-ffunction-sections",
@@ -44,6 +47,8 @@ def compile_thumb_kernel(
                     "-Werror",
                     f"-Wl,--gc-sections,{undef_flags},--build-id=none,-Ttext={base:#x},-e,{entry_symbol}",
                     *(media_dir / f for f in files),
+                    *([media_dir / "nv65_adaptive.S"] if adaptive else []),
+                    *([media_dir / "ml_row.S"] if ml else []),
                     "-o",
                     elf,
                 ],

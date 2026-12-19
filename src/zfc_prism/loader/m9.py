@@ -11,6 +11,7 @@ READBACK_OFFSET = 76288
 TEXT_OFFSET = 80384
 ARENA = 81408
 WIRE_SIZE = 4096
+ADAPTIVE_BYTES = 1920 * 1024
 
 
 def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
@@ -18,8 +19,14 @@ def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
     wire_offset = (offsets or {}).get("wire", WIRE_OFFSET)
     readback_offset = (offsets or {}).get("readback", READBACK_OFFSET)
     text_offset = (offsets or {}).get("text", TEXT_OFFSET)
+    ml = "ml_worker" in symbols
+    if ("ml_row" in symbols) != ml or (ml and "nv65_cached_pairs" not in symbols):
+        raise ValueError("Incomplete M10 kernel")
+    if ml:
+        arena_size += 1536
     arena = plan.alloc(bytes(arena_size), name="m9_arena")
-    lut = plan.alloc(bytes(LUT65_BYTES + 512), name="m9_lut")
+    adaptive = "nv65_cached_pairs" in symbols
+    lut = plan.alloc(bytes(ADAPTIVE_BYTES if adaptive else LUT65_BYTES + 512), name="m9_lut")
     lut_path = plan.alloc(b"A:\\ZFC\\LUT65.BIN\0", name="m9_lut_path")
     path = plan.alloc(b"A:\\ZFC\\M9.BIN\0", name="m9_path")
     log = plan.alloc(b"A:\\ZFC\\WL.LOG\0", name="m9_log")
@@ -28,6 +35,9 @@ def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
         k: cpu + symbols[k]
         for k in ("m9_init", "m9_call", "m9_bind", "m9_start", "m9_done", "m9_export", "lb2_stamp", "nv65_pairs")
     }
+    if adaptive:
+        for key in ("m9_prepare_rows", "nv65_cached_pairs"):
+            m[key] = cpu + symbols[key]
     plan.features["m9"] = m
     m.update(
         arena=arena,
@@ -40,6 +50,14 @@ def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
         text=arena + text_offset,
     )
 
+    callback = ""
+    if ml:
+        worker = plan.address
+        body = assemble(f"push {{r4,lr}}; {constant('r0', arena)} "
+                        f"{invoke(cpu+symbols['ml_worker'])} pop {{r4,pc}};", worker)
+        plan.alloc(body, is_code=True, thumb=True, name="ml_callback")
+        callback = constant("r3", worker | 1)
+        m.update(ml_worker=cpu+symbols["ml_worker"], ml_state=arena+ARENA)
     boot_entry = plan.address
     boot_code = assemble(
         f"""
@@ -47,6 +65,7 @@ def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
         {constant('r0', arena)}
         {constant('r1', lut)}
         {constant('r2', lut_path)}
+        {callback}
         {invoke(m['m9_init'])}
         pop {{r4, pc}};
         """,

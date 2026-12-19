@@ -385,6 +385,9 @@ def _cmd_analyze_nor(args: argparse.Namespace) -> int:
 
 
 def _cmd_build_lut_card(args: argparse.Namespace) -> int:
+    if args.adaptive and args.mode != "m9":
+        print("--adaptive requires --mode m9", file=sys.stderr)
+        return 2
     fw_path = pathlib.Path(args.firmware)
     if not fw_path.exists():
         print(f"Firmware not found: {fw_path}", file=sys.stderr)
@@ -401,9 +404,10 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     media_dir = repo_root / "src/media"
-    if args.mode in ("combo", "m9"):
+    if args.mode in ("combo", "m9", "m10"):
         m9_kernel, m9_syms = compile_thumb_kernel(
-            media_dir, M9_SOURCES, "m9_call", ("m9_init", "m9_done", "m9_bind", "m9_start", "m9_export")
+            media_dir, M9_SOURCES, "m9_call", ("m9_init", "m9_done", "m9_bind", "m9_start", "m9_export"),
+            adaptive=args.adaptive or args.mode=="m10", ml=args.mode=="m10",
         )
     if args.mode in ("combo", "lv1"):
         lv_kernel, lv_syms = compile_thumb_kernel(
@@ -412,7 +416,7 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
 
     if args.mode == "combo":
         features = [lambda p: install_combo(p, m9_kernel, m9_syms, lv_kernel, lv_syms)]
-    elif args.mode == "m9":
+    elif args.mode in ("m9", "m10"):
         features = [lambda p: m9.install(p, m9_kernel, m9_syms)]
     else:
         features = [lambda p: lv_lut.install(p, lv_kernel, lv_syms)]
@@ -449,7 +453,7 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
             print(f"--cube requires numpy/tools ({exc})", file=sys.stderr)
             return 2
 
-        if args.mode in ("combo", "m9"):
+        if args.mode in ("combo", "m9", "m10"):
             lut65_bytes = nv65_table.pack_cube(cube_path)
             lut65_path = out_dir / "LUT65.BIN"
             lut65_path.write_bytes(lut65_bytes)
@@ -471,6 +475,8 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
 
     manifest = {
         "mode": args.mode,
+        **({"experimental": "parallel-ml"} if args.mode=="m10" else
+           {"experimental": "adaptive-m9"} if args.adaptive else {}),
         "resident_id": hex(patch.resident_id),
         "relocs_count": len(patch.relocs),
         "edits_count": len(patch.edits),
@@ -593,7 +599,9 @@ def main(argv: list[str] | None = None) -> int:
     p_lut.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
     p_lut.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
     p_lut.add_argument("--out-dir", required=True, help="Output directory for WL.PAT, LUT files, and manifest.json")
-    p_lut.add_argument("--mode", choices=("combo", "m9", "lv1"), default="combo", help="Card module mode (default: combo)")
+    p_lut.add_argument("--mode", choices=("combo", "m9", "m10", "lv1"), default="combo", help="Card mode (default: combo). m10 is experimental M/L parallel JPEG processing")
+    p_lut.add_argument("--adaptive", action="store_true",
+                       help="Offline experimental M9 chroma row cache (requires --mode m9)")
     p_lut.add_argument("--cube", help="Optional Adobe .cube file to compile into LUT65.BIN / LVLUT.BIN")
     p_lut.add_argument("--no-lvlut", action="store_true", help="Omit LVLUT.BIN even when --cube is passed (capture LVREF.BIN cleanly)")
     p_lut.set_defaults(func=_cmd_build_lut_card)

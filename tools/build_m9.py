@@ -18,7 +18,7 @@ TARGET = OUT / "M9.wlcp"
 RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
 
 
-def compile_text(files, symbol, out=OUT):
+def compile_text(files, symbol, out=OUT, *, adaptive=False, ml=False):
     versions = []
     for base in (0x10000, 0x20000):
         elf = out / f"{symbol}-{base:x}.elf"
@@ -27,6 +27,8 @@ def compile_text(files, symbol, out=OUT):
                 "arm-none-eabi-gcc",
                 "-mcpu=cortex-a9",
                 "-mthumb",
+                *(["-DM9_ADAPTIVE"] if adaptive else []),
+                *(["-DM10", "-Wl,-u,ml_worker"] if ml else []),
                 "-mfloat-abi=soft",
                 "-O2",
                 "-ffunction-sections",
@@ -38,6 +40,8 @@ def compile_text(files, symbol, out=OUT):
                 "-Werror",
                 f"-Wl,--gc-sections,-u,m9_init,-u,m9_done,-u,m9_bind,-u,m9_start,-u,m9_export,--build-id=none,-Ttext={base:#x},-e,{symbol}",
                 *(ROOT / "src/media" / f for f in files),
+                *([ROOT / "src/media/nv65_adaptive.S"] if adaptive else []),
+                *([ROOT / "src/media/ml_row.S"] if ml else []),
                 "-o",
                 elf,
             ],
@@ -55,14 +59,17 @@ def compile_text(files, symbol, out=OUT):
     return versions[0]
 
 
-def build(out=OUT):
+def build(out=None, *, adaptive=False, ml=False):
+    adaptive = ml or adaptive
+    if out is None:
+        out = OUT.with_name("m10") if ml else OUT.with_name("m9-adaptive") if adaptive else OUT
     out.mkdir(exist_ok=True, parents=True)
     stock = FIRMWARE.read_bytes()
     assert sha256(stock).hexdigest() == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
     resident = (ROOT / "outputs/resident/EG198581.BIN").read_bytes()
     assert verify_build(resident, dict(size=len(stock), sha256=RESIDENT_SHA)).passed
 
-    kernel, symbols = compile_text(["m9.c", "nv65.S", "nv65_v2.S", "m8_row.S", "dma640_clean.S"], "m9_call", out)
+    kernel, symbols = compile_text(["m9.c", "nv65.S", "nv65_v2.S", "m8_row.S", "dma640_clean.S"], "m9_call", out, adaptive=adaptive, ml=ml)
 
     def feature(plan):
         install(plan, kernel, symbols)
@@ -98,10 +105,16 @@ def build(out=OUT):
         emulation_offsets={k: v - LINK_BASE for k, v in plan.features["m9"].items()},
     )
     (out / "static.json").write_text(json.dumps(info, indent=2) + "\n")
-    (out / "M9.wlcp").write_bytes(blob)
+    (out / ("M10.wlcp" if ml else "M9.wlcp")).write_bytes(blob)
     return blob, plan, feature
 
 
 if __name__ == "__main__":
-    build()
-    print((OUT / "static.json").read_text())
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adaptive", action="store_true")
+    parser.add_argument("--m10", action="store_true")
+    args = parser.parse_args()
+    folder = OUT.with_name("m10") if args.m10 else OUT.with_name("m9-adaptive") if args.adaptive else OUT
+    build(folder, adaptive=args.adaptive, ml=args.m10)
+    print((folder / "static.json").read_text())

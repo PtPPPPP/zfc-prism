@@ -14,6 +14,20 @@ nv65_pairs:
     ldr r4, [sp,#36]
     ldr r5, [sp,#40]
 .Lpair:
+.ifdef NV65_ROW_INDEX
+    ldrh r7,[r2]
+    add.w r8,r0,#0x110000
+    ldrh.w r7,[r8,r7,lsl #1]
+    cbz r7,.Lregular
+    add r2,#2
+    add r8,r0,r7,lsl #10
+    ldrb r7,[r1],#1
+    ldrb r9,[r1],#1
+    ldr r6,[r8,r7,lsl #2]
+    ldr r10,[r8,r9,lsl #2]
+    b .Lcombine
+.Lregular:
+.endif
     add.w r6,r0,#512
     ldrb r7,[r2],#1
     ldrb r8,[r2],#1
@@ -47,6 +61,7 @@ nv65_pairs:
     /* Reuse the node-base register for the first packed sum. */
     mov r6,r10
     pixel r10
+.Lcombine:
     add r7,r6,r10
     add r6,r6,#0x800000
     add r10,r10,#0x800000

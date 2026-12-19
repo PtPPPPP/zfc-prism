@@ -28,9 +28,10 @@
 enum { UNSEEN, PUBLISHED, POOL_LOW, UNSAFE, CLOCK_ERROR, BENCH_TIMEOUT,
        TIMEOUT, PARAM_CHANGED, ENCODE_ERROR, NO_COMPLETION, NOT_SYNC, BAD_LAYOUT };
 enum { NONE, OWNED, RETURNED, PENDING, QUARANTINE };
-enum { LUT_UNINIT, LUT_READY, LUT_MISSING, LUT_BAD_SIZE, LUT_IO_ERR };
+enum { LUT_UNINIT, LUT_READY, LUT_MISSING, LUT_BAD_SIZE, LUT_IO_ERR, LUT_BAD_HEADER };
 
 extern void m8_row(U,U);
+extern void ml_row(U,U,U);
 extern void nv65_pairs(U,U,U,U,U,U);
 extern void dma_clean(U,U);
 static inline void dsb(void) { __asm__ volatile("dsb sy":::"memory"); }
@@ -117,7 +118,16 @@ static U read_file(U fd,U data,U n,U expected) {
     return FN4(0x10337224)(fd,data,n,PTR(&got))==OK && got==expected;
 }
 
+#ifdef M9_ADAPTIVE
+#include "m9_adaptive.h"
+#endif
+
+#ifdef M10
+void m9_init(struct m9_box *x,U lut_buf,U lut_path,U callback) {
+    *(U *)(x+1)=callback;
+#else
 void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
+#endif
     x->lut_hash=0;
     U obj[16],fd=open_file(lut_path,0,obj);
     if(fd==UNKNOWN) { x->lut_status=LUT_MISSING; return; }
@@ -139,6 +149,9 @@ void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
     if(status==LUT_READY) {
         ((void(*)(U,U))0x1002c20c)(lut_buf,LUT65_BYTES+512);
         dsb();
+#ifdef M9_ADAPTIVE
+        if(!nv65_header(lut_buf)) { x->lut_status=LUT_BAD_HEADER; return; }
+#endif
         x->lut_hash=checksum((const U *)(uintptr_t)lut_buf,LUT65_BYTES/4);
     }
     x->lut_status=status;
@@ -201,8 +214,16 @@ static void give(struct m9_box *x) {
     unlock();
 }
 
+#ifdef M10
+static void return_spare(struct m9_box *);
+static int has_spare(struct m9_box *);
+#endif
 static void release(struct m9_box *x) {
     T t=lb2_now(14);
+#ifdef M10
+    if(has_spare(x)) return_spare(x);
+    else
+#endif
     give(x);
     x->j.return_us+=(U)(lb2_now(15)-t);
 }
@@ -220,6 +241,9 @@ static U expired(struct m9_box *x,T t) {
     return t<x->start || t-x->start>=CUT_US;
 }
 
+#ifdef M10
+#include "m10.h"
+#else
 static void sample_pair(struct m9_box *x,U sidx) {
     U off=((sidx*37u)&511u)*2u+((sidx&3u)*1024u);
     x->staging_pairs[sidx][0]=HALF(x->in+off)|(HALF(x->in+B+off)<<16);
@@ -245,6 +269,13 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
         if(t<b || expired(x,t) || t-b>=2000) return BENCH_TIMEOUT;
     }
     if(!j->bench) return CLOCK_ERROR;
+#ifdef M9_ADAPTIVE
+    U cached=m9_prepare_rows(x,src_uv,table);
+    T ready=lb2_now(17);
+    if(ready<t || expired(x,ready)) return TIMEOUT;
+    j->lut+=(U)(ready-t);
+    t=ready;
+#endif
     U acc=0,sidx=0;
     for(U y=0;y<H;y+=4) {
         if(expired(x,t)) return TIMEOUT;
@@ -255,6 +286,10 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
         T u=lb2_now(9);
         j->copy+=(U)(u-t);
         if(u<t || expired(x,u)) return TIMEOUT;
+#ifdef M9_ADAPTIVE
+        if(cached) nv65_cached_pairs(table,PTR(x->in),PTR(x->in)+B,PTR(x->out),PTR(x->out)+B,B/2);
+        else
+#endif
         nv65_pairs(table,PTR(x->in),PTR(x->in)+B,PTR(x->out),PTR(x->out)+B,B/2);
         T v=lb2_now(10);
         j->lut+=(U)(v-u);
@@ -278,12 +313,18 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
     return PUBLISHED;
 }
 
+#endif
 static void configure(struct m9_box *x,U msg,U p) {
     if(!x->armed || x->owner!=msg) return;
     struct audit *j=&x->j;
     if(!j->submits) {
-        if(RD(msg+20)!=j->desc || BYTE(p+24)!=1 || HALF(p+26)!=W || HALF(p+28)!=H ||
-           RD(p+112)!=x->src_y || RD(p+116)!=x->src_y+GAP || RD(p+120)!=S || RD(p+124)!=S) {
+#ifdef M10
+        U width=ml_of(x)->d.width,height=ml_of(x)->d.height,pitch=ml_of(x)->stride;
+#else
+        U width=W,height=H,pitch=S;
+#endif
+        if(RD(msg+20)!=j->desc || BYTE(p+24)!=1 || HALF(p+26)!=width || HALF(p+28)!=height ||
+           RD(p+112)!=x->src_y || RD(p+116)!=x->src_y+GAP || RD(p+120)!=pitch || RD(p+124)!=pitch) {
             x->armed=0; j->status=PARAM_CHANGED; release(x); return;
         }
         T t=lb2_now(13);
@@ -316,6 +357,9 @@ static void record_shot(struct m9_box *x) {
     struct audit *j=&x->j;
     U slot=x->n_records&15u;
     struct m9_shot *sh=x->shots+slot;
+#ifdef M10
+    for(U k=0;k<12;k++) ((U *)&ml_of(x)->log[slot])[k]=((U *)&ml_of(x)->d)[k];
+#endif
     sh->seq=x->cur_seq;
     sh->src_y=x->src_y;
     sh->dst_base=j->base;
@@ -340,13 +384,24 @@ static void record_shot(struct m9_box *x) {
 U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     U d=RD(msg+20);
     U w=HALF(d+2),h=HALF(d+4),op=RD(msg+16);
+#ifdef M10
+    if(((w!=W || h!=H) && (w!=LW || h!=LH)) || op!=OP || early) return original(msg,early);
+    U pitch=w==LW?LW:S;
+#else
     if(w!=W || h!=H || op!=OP || early) return original(msg,early);
+    U pitch=S;
+#endif
     if(!enter(&x->writer)) return original(msg,early);
 
     struct audit *j=&x->j;
     for(U k=0;k<32;k++) ((U *)j)[k]=0;
     T a=lb2_now(0);
     U mode=BYTE(d),sy=RD(d+12),sc=RD(d+16),y=RD(d+20),uv=RD(d+24);
+#ifdef M10
+    struct ml *ml=ml_of(x);
+    for(U k=0;k<12;k++) ((U *)&ml->d)[k]=0;
+    ml->d.width=w; ml->d.height=h; ml->stride=pitch;
+#endif
     x->src_y=y;
     x->total_m++;
     x->cur_seq=x->total_m;
@@ -368,11 +423,13 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
         struct fixed p8,p9;
         U cfg=BYTE(0xc265d2e4);
         int ok8=fixed(8,&p8),ok9=fixed(9,&p9);
-        if(!ok8 || !ok9 || cfg!=2 || mode!=1 || sy!=S || sc!=S ||
+        if(!ok8 || !ok9 || cfg!=2 || mode!=1 || sy!=pitch || sc!=pitch ||
            uv<=y || uv-y!=GAP || !is_m_source(y) || p9.free>=3) {
             j->status=BAD_LAYOUT; x->skipped_error++;
+#ifndef M10
         } else if(p8.free<2) {
             j->status=POOL_LOW; j->before=p8.free; x->skipped_pool_low++;
+#endif
         } else if(!paired || RD(msg+12)!=0x1021640b) {
             j->status=NOT_SYNC; x->skipped_error++;
         } else {
@@ -496,6 +553,10 @@ U m9_export(struct m9_box *x,U path,U log) {
         w->sample_pairs[i][0]=x->live_pairs[i][0];
         w->sample_pairs[i][1]=x->live_pairs[i][1];
     }
+#ifdef M10
+    w->reserved[0]=0x30314c4d;
+    for(U i=0;i<16*12;i++) w->reserved[1+i]=((U *)ml_of(x)->log)[i];
+#endif
     w->hash=checksum((const U *)w,15)^checksum((const U *)w+16,sizeof *w/4-16);
     barrier(); x->writer=0;
 

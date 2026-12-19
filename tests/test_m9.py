@@ -67,13 +67,13 @@ def sample_cube_33(tmp_path: Path) -> bytes:
     return data
 
 
-@pytest.fixture(scope="module")
-def artifact(stock):
+@pytest.fixture(scope="module", params=["original", "adaptive", "m10"])
+def artifact(stock, request):
     with pytest.MonkeyPatch.context() as mp:
         mp.syspath_prepend(str(ROOT / "tools"))
         from build_m9 import build
 
-    blob, plan, feature = build()
+    blob, plan, feature = build(adaptive=request.param == "adaptive", ml=request.param == "m10")
     patch = unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
     assert [e.address for e in patch.edits] == SITES
     assert len(patch.init) == 1
@@ -187,7 +187,7 @@ def nv65_reference(e: UnicornHarness, m: dict, raw: bytes) -> bytes:
     src = 0x40000000
     dst = 0x44000000
     wrapper = 0x38000000
-    n = W * H
+    n = len(raw)//2
     e.write(src, raw)
     e.map_region(dst, 2 * n)
     e.write(
@@ -266,6 +266,14 @@ def test_sd_lut_loader_statuses(stock, artifact, tmp_path):
     assert er == 0x4D394300 or er == 0x4D394000
 
     files = {"A:\\ZFC\\LUT65.BIN": lut_bytes, "A:\\ZFC\\WL.LOG": b"S=01\r\n"}
+    if "nv65_cached_pairs" in artifact[1]:
+        damaged = b"\xff\xff" + lut_bytes[2:]
+        bad, fields = prepare_harness(stock, artifact, {r"A:\ZFC\LUT65.BIN": damaged,
+                                                        r"A:\ZFC\WL.LOG": b"S=01\r\n"})
+        bad.write(0xC180FFE4, b"\x04")
+        er = bad.call_thumb(fields["m9_export"], (fields["arena"], fields["m9_path"],
+                                                  fields["m9_log"]), max_insns=0).r0
+        assert (er >> 12) & 15 == 5
     e_ok, m = prepare_harness(stock, artifact, files)
     e_ok.write(0xC180FFE4, b"\x04")
     assert e_ok.read(m["lut"], LUT65_BYTES) == lut_bytes
@@ -276,33 +284,62 @@ def test_sd_lut_loader_statuses(stock, artifact, tmp_path):
 
 
 def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_path):
+    ml = "ml_state" in artifact[1]
+    w, h, pitch = (5568, 3712, 5568) if ml else (W, H, S)
+    span = GAP + pitch*h
+    def pack(plane):
+        return plane if ml else tight(plane)
+
     lut_bytes = sample_cube_33(tmp_path)
     files = {"A:\\ZFC\\LUT65.BIN": lut_bytes, "A:\\ZFC\\WL.LOG": b"S=01\r\n"}
     e, m = prepare_harness(stock, artifact, files)
+    # The three L surfaces share boundary pages. Map the whole contiguous
+    # range once, and map the full output before the M-only helper.
+    if ml:
+        e.map_region(SRC0, 3*span)
+        e.map_region(DST, span)
     quality, result = setup_dispatch_env(e)
 
     rng = random.Random(2026)
-    y0, uv0 = rng.randbytes(S * H), rng.randbytes(S * H)
-    y1, uv1 = rng.randbytes(S * H), rng.randbytes(S * H)
-    e.map_region(SRC0, SPAN)
-    e.map_region(SRC1, SPAN)
-    e.map_region(SRC2, SPAN)
+    y0, uv0 = rng.randbytes(pitch * h), rng.randbytes(pitch * h)
+    y1, uv1 = rng.randbytes(pitch * h), rng.randbytes(pitch * h)
+    if "nv65_cached_pairs" in m:
+        # Hot and cold colors mixed within stripes. The second frame's
+        # uniform-random distribution must revert to the original loop.
+        uv0 = bytearray(uv0)
+        for row in range(h):
+            start = row * pitch
+            uv0[start:start+3072] = bytes([128, 128, 0, 255, 255, 0]) * 512
+        uv0 = bytes(uv0)
+    spare = 0xe2e52000
+    p16, wrapper, handle = 0xc1dbc4e0, 0xc2b32060, 0xc2b2c9a0
+    available = 6
+    loans = []
+    if ml:
+        e.map_region(spare, span + 4096)
+        e.write(spare + span, b"Z"*128)
+        e.write(p16, words(0xd4e00000, 0x107e8000))
+        e.write(p16+0x2f28, words(1))
+        e.write(p16+0x2f6c, words(0))
+    e.map_region(SRC0, span)
+    e.map_region(SRC1, span)
+    e.map_region(SRC2, span)
     e.write(SRC0, y0)
     e.write(SRC0 + GAP, uv0)
     e.write(SRC1, y1)
     e.write(SRC1 + GAP, uv1)
-    e.write(SRC2, bytes(S * H))
-    e.write(SRC2 + GAP, bytes(S * H))
+    e.write(SRC2, bytes(pitch * h))
+    e.write(SRC2 + GAP, bytes(pitch * h))
 
     def forbidden(*args):
         raise AssertionError("source frame overwritten")
 
-    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC0, end=SRC0 + SPAN - 1)
-    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC1, end=SRC1 + SPAN - 1)
-    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC2, end=SRC2 + SPAN - 1)
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC0, end=SRC0 + span - 1)
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC1, end=SRC1 + span - 1)
+    e._uc.hook_add(UC_HOOK_MEM_WRITE, forbidden, begin=SRC2, end=SRC2 + span - 1)
 
-    expected0 = nv65_reference(e, m, tight(y0) + tight(uv0))
-    expected1 = nv65_reference(e, m, tight(y1) + tight(uv1))
+    expected0 = nv65_reference(e, m, pack(y0) + pack(uv0))
+    expected1 = nv65_reference(e, m, pack(y1) + pack(uv1))
 
     t = 2**32 - 5000
     held = False
@@ -312,13 +349,31 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     lose_completion = False
 
     def hook(cpu, pc, size, unused):
-        nonlocal held, t, frees
+        nonlocal held, t, frees, available
         a, b, c, d = [cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]
         ret = 1
         if pc == CLOCK:
             tag = cpu.reg_read(4)
             t += {8: 100, 9: 500, 10: 3100, 11: 640, 12: 20}.get(tag, 4)
             e.write(a, struct.pack("<Q", t))
+        elif pc == 0x10198aac:  # no RTOS in Unicorn, verify local-only fallback
+            e.write(a, words(0))
+        elif pc == 0x100cc318:
+            assert (a,b) == (16, 2*GAP)
+            ret = available
+        elif pc == 0x100cc1ee:
+            assert (a,b,c)==(0x4d4c5041,16,2*GAP) and available>=2
+            e.write(wrapper, words(a,handle))
+            e.write(handle, words(spare,0x2796000,wrapper))
+            available -= 1
+            loans.append("take")
+            ret = wrapper
+        elif pc == 0x100cc264:
+            assert (a,b)==(wrapper,16) and available==5
+            available += 1
+            loans.append("give")
+        elif pc == 0x1021558a:
+            ret=0
         elif pc == 0x101988FA and a == MUTEX:
             assert not held
             held = True
@@ -358,7 +413,7 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
 
     for pc in (
-        CLOCK,
+        CLOCK, 0x10198aac, 0x100cc318, 0x100cc1ee, 0x100cc264, 0x1021558a,
         0x101988FA,
         0x101988DE,
         0x101A2216,
@@ -386,32 +441,45 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         current_event_bits = event_bits
         lose_completion = lost
         set_pool8_free(e, pool8_free)
-        e.write(DESC, struct.pack("<BxHH6x4I", 1, W, H, S, S, src_y, src_y + GAP) + bytes(196))
+        e.write(DESC, struct.pack("<BxHH6x4I", 1, w, h, pitch, pitch, src_y, src_y + GAP) + bytes(196))
         e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
 
     # Shot 1: SRC0, event_bits=1, pool8_free=2 -> PUBLISHED + pixels match reference
     shoot_m(SRC0, 1, 2)
     assert tasks[-1] == (DST, DST + GAP)
-    assert tight(e.read(DST, S * H)) + tight(e.read(DST + GAP, S * H)) == expected0
+    assert pack(e.read(DST, pitch * h)) + pack(e.read(DST + GAP, pitch * h)) == expected0
     assert frees == 1 and e.read(A + 28, 4) == words(2)
+    if "nv65_cached_pairs" in m:
+        slots = struct.unpack("<65536H", e.read(m["lut"]+0x110000, 131072))
+        assert sorted(k for k in slots if k) == list(range(1216, 1920))
+        assert all(slots[k] >= 1216 for k in (0x8080, 0xff00, 0x00ff))
 
     # Shot 2: SRC1, event_bits=3 (DSC_7948 real-hardware flag!) -> ALSO PUBLISHED!
-    e.write(DST, b"\x55" * SPAN)
-    shoot_m(SRC1, 3, 2)
-    assert tasks[-1] == (DST, DST + GAP)
-    assert tight(e.read(DST, S * H)) + tight(e.read(DST + GAP, S * H)) == expected1
-    assert frees == 2 and e.read(A + 28, 4) == words(2)
+    e.write(DST, b"\x55" * span)
+    shoot_m(SRC1, 3, 1 if ml else 2)
+    target = spare if ml else DST
+    assert tasks[-1] == (target, target + GAP)
+    assert pack(e.read(target, pitch*h)) + pack(e.read(target+GAP, pitch*h)) == expected1
+    assert frees == (1 if ml else 2) and e.read(A+28,4)==words(1 if ml else 2)
+    if ml:
+        assert loans == ["take","give"] and available == 6
+        assert e.read(spare+span,128)==b"Z"*128
+        available=1
+    if "nv65_cached_pairs" in m:
+        # Rejected palette holds counts. It must never be used for row lookup.
+        counts = struct.unpack("<65536H", e.read(m["lut"]+0x110000, 131072))
+        assert sum(counts) == (16 if ml else 29) * (w // 2) and max(counts) < 1216
 
     # Shot 3: SRC2, pool8_free=1 -> POOL_LOW clean passthrough (no Pool 8 touch)
     shoot_m(SRC2, 1, 1)
     assert tasks[-1] == (SRC2, SRC2 + GAP)
-    assert frees == 2 and e.read(A + 28, 4) == words(1)
+    assert frees == (1 if ml else 2) and e.read(A + 28, 4) == words(1)
 
     # Shot 4: SRC0 recovers cleanly once pool8_free returns to 2 -> published_m becomes 3
     shoot_m(SRC0, 1, 2)
     assert tasks[-1] == (DST, DST + GAP)
-    assert tight(e.read(DST, S * H)) + tight(e.read(DST + GAP, S * H)) == expected0
-    assert frees == 3 and e.read(A + 28, 4) == words(2)
+    assert pack(e.read(DST, pitch * h)) + pack(e.read(DST + GAP, pitch * h)) == expected0
+    assert frees == (2 if ml else 3) and e.read(A + 28, 4) == words(2)
 
     er = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
     assert er == 0x4D391003
@@ -431,10 +499,14 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     assert parsed["shots"][1]["event_bits"] == 3 and parsed["shots"][1]["status"] == 1
     assert parsed["shots"][2]["status"] == 2  # POOL_LOW
 
+    if ml:
+        assert [r["ml"]["pool"] for r in parsed["shots"]] == [8,16,16,8]
+        assert parsed["shots"][1]["ml"]["caller_rows"] == 3712
+        assert parsed["shots"][1]["ml"]["ready"] == 2
     # Shot 5: lost completion -> quarantine, never returns block, Shot 6 safely passthroughs
     shoot_m(SRC1, 1, 2, lost=True)
     assert e.read(A + 28, 4) == words(1)
-    assert frees == 3
+    assert frees == (2 if ml else 3)
     shoot_m(SRC2, 1, 2)
     assert tasks[-1] == (SRC2, SRC2 + GAP)
     er2 = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0

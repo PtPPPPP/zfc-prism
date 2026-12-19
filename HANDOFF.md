@@ -1,4 +1,9 @@
 # `zfc-prism` 开发交接文档（面向原生 Ubuntu 接续开发）
+**2026-12-19 20:45 CST · M10 阶段 A 真机首拍 L 全尺寸通过（`DSC_8102.JPG`）**　64 GB 测试卡（`5AD1-6B03`）实拍 `5568×3712` L 单张，屏显 `WL B4F F4 S2 C01 ER 4D391001 P4 T2`；已只读归档于 `outputs/phase4/camera-baseline/m10-r1-20261219/`（`M9.BIN` SHA-256 `87a9d749...`、`WL.LOG` `b6f9453d...`、`DSC_8102.JPG` `7,160,355` B / `d83c664a...`，`FFmpeg`/`Pillow` 完整解码为 `5568×3712` MPO/RGB、`mean_rgb=[77.94, 59.15, 43.40]`）。`read_m9.py` 退出 0：`lut_status=1`（`0x2611c878`）、`0/256` 采样失配、`codec_valid=1/status=0/bytes=6,039,175/event_bits=1`、**双核 `caller_cpu=1: 1872` 行 / `helper_cpu=0: 1840` 行**（`ready=1/joined=1`）、`palette=704`、**`prepare_us=20,720 µs` / `process_us=1,835,382 µs` / `elapsed_us=1,856,436 µs`（1.856 s，余量 1,623.6 ms）**、`orig_us=52,125 µs`、Pool 8 `2->1->2`（`error=0/quarantined=0`）。**阶段 B（L/M 快速双拍与 Pool 16 真机借还）与机内选表 UI 仍待验证。**
+
+**2026-12-19 20:38 CST · M10 已获批装入 64 GB 测试卡（5AD1-6B03）（历史记录）**　旧 M8 v2 已归档至 `outputs/phase4/camera-baseline/m10-before-deploy-20261219/` 并于卡内改名为 `WL.M2P`/`M8.V2`/`WL.M2`；已写入 `ZFC/WL.PAT`（`2,057,096` B，`69576c4b...`）与 `ZFC/LUT65.BIN`（`1,099,012` B，`eb118695...`），经 `O_DIRECT` 与只读重挂 `cmp`/`sha256sum` 校验一致，DCIM 787 个文件未变，已安全卸载（见 `outputs/phase4/m10/deployment-20261219/verified.json`）。
+
+**2026-12-19 20:34 CST · M10 审核包已就绪（历史记录）**　已完成双核等待 / RTOS ABI / MMU `0x14426` / Pool 16 静态审计，全量 `pytest` **554 passed, 2 skipped, 0 failed**（`M10.wlcp` 与 `cli/ZFC/WL.PAT` 均未变，`2,057,096` B / SHA-256 `69576c4b1d0d5d739f9af4a05a679c0633e1ab599bbe8262ce22dc57cc7818fe`）。审核包 `outputs/phase4/m10/M10-review.zip`（SHA-256 `743c797838ac410ed1ed5a2a64192950edefa0ae40a7a03f1936646d2122f78c`）及 [审核报告](docs/PHASE4-M10-REVIEW.md) / [实拍清单](docs/M10-CHECKLIST.md) / [交接文档](docs/M10-HANDOFF.md) 已备妥。
 
 **2026-12-17 02:21 CST · M1 Phase 3B：录像生命周期 `G1` 陀螺仪遥测卡离线全过**　新增 [gyro_rec.c](src/media/gyro_rec.c)（1,976 B Thumb-2）、[gyro_rec.py](src/zfc_prism/loader/gyro_rec.py)、[build_gyro_rec.py](tools/build_gyro_rec.py)、[verify_gyro_rec_qemu.py](tools/verify_gyro_rec_qemu.py) 与 `zfc_prism build-gyro-rec`：挂载录像开始 `0x102874D4`、MP4 样本 `0x10449D06`、头部收尾 `0x102EC940` 与版本页 `0x104D030C`，录像期间零 SD I/O 仅写私有 DRAM 环形区（20 B `GYRO.TS6`），进版本页导出 `GYRO.TS6`/`GYRO.INF`/`WL.LOG`。`G1.wlcp` `86,092` B（SHA-256 `4e734236...`），L2 [test_gyro_rec.py](tests/test_gyro_rec.py) 5/5（联合 28 passed, 2 skipped），L3 QEMU 通过（`ER=0x47310000`/`0x4731100C`，`unmodeled=0`/`copy_reject=0`）。**仅离线仿真，真机录像标定待 SD 卡。**
 
@@ -380,3 +385,6 @@ DSC_7916 的 M 青橙通过，DSC_7917 的 L 原色透传。池 8 已还，日�
 outputs/phase4/m8-v2/M8-v2-review.zip 与 .sha256 已核对，未装卡。529 项通过，既有 18 项回归及 v2 七次 QEMU 冷启动通过。新版本只认可匹配完成后的有效零状态、非零长度与完整事件链。
 M8.BIN 104448 B，M82 文本保留前两张主图。tools/read_m8.py --photos 支持 MPO 配对并保留旧版状态。每次开机仍只尝试首个 M，L 只读。
 两轮 v1 不足以区分降频、争用和抢占。等亮度候选仅在 outputs/phase4/m8-v2/lab 离线运行，不得装卡。后续部署需另行批准。
+
+### 2026-12-19 · M9 自适应查表离线候选
+[实验与复现](docs/M9-ADAPTIVE.md) · [Z30 功能对照](docs/Z30-COMPARISON.md)。仅独立 M9 显式启用。CLI 与三语仿真输入 SHA-256 为 `91ae6bd15cea188b260bccb21794757589952fd3956e9d5fe6fb0ec79790a8bb`。原版行为保留，池 8 余量为 1 仍跳过。真机速度、连拍及 L 主图未验，未装卡。
