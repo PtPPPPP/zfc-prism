@@ -1,4 +1,4 @@
-# M11 交接文档（2026-12-21 · M11 v2 按键修复已过 3 层离线门禁并部署待真机验收）
+# M11 交接文档（2026-12-21 · M11 v2.1 动态清底修复已部署待真机验收）
 
 > **Codex 执行纪律（必读，反过度防御）**：
 > - 开局**只读本文件**，禁止通读 `GOAL.md`/`HANDOFF.md`/`PHASE3-MEDIA.md`/`SAPP-RECOVERY-PLAN.md`（仅允许 `grep` 单个符号）。
@@ -8,35 +8,31 @@
 ## 1. M10 v3 真机双 L 连拍验收：✅ 已通过并归档
 - 归档：`outputs/phase4/camera-baseline/m10-v3-r1-20261219/`（`DSC_8108.JPG` Pool 8 `2.351 s` `mae_lut=1.20`；`DSC_8109.JPG` Pool 16 `0xDF2E0000` `1.823 s` `mae_lut=1.15`；零卡顿无重启，`ER 4D391002`）。
 
-## 2. M11 v1 真机反馈与根因定位（2026-12-21）
-- 真机现象：进入固件版本页正确显示 `LT 01 WARM33 [LV]`，但按 ▼ / ▶ 无反应；v1 日志与有效真机 `LVREF.BIN`（`seen_commits=82`、`applied_frames=9`、`hue_seen=1`、`ref_captured=4`）已归档至 `outputs/phase4/camera-baseline/m11-v1-r1-20261221/`。
-- **已验证根因**（C 1.81 反汇编 `0x103C708A` / `0x103C70F8` / `0x1073F5B8`）：`KEY_SITE = 0x103C6360` 是全局 UI 事件分发器；真机按键后会立刻派发 `KEY_RELEASE (0x0249)`，背景/重绘事件（`0x01FE`/`0x0216`/`0x0181` 等）也走此入口。v1 `m11_on_key()` 对所有非 `0x253/0x254/0x256/0x27E` 事件清零 `page_open=0`，导致刚进固件版本页就被提前关闭拦截。
+## 2. M11 v2 真机按键验收：✅ 已通过（发现带镜头行高清底错位）
+- 归档：`outputs/phase4/camera-baseline/m11-v2-r1-20261221/`（`M11K.BIN` `c63213d7...`、`m11k.json`、`WL.LOG`、`M9.BIN`、`LVREF.BIN`、`LUTCFG.BIN`）。
+- **真机 `M11K.BIN` 实证**（`total_events=33`、`switches=12`、`page_id=0x258`、`last_er=0x434c6301`、`DCIM=797`）：
+  - 进版本页后立刻收到 `0x0249`（`PASS_OPEN_OTHER`，`open=1->1`），印证 v1 失效根因。
+  - ▲/▼（`0x0253`/`0x0254`）完整切换 `1->2->3->4->3->2->1->0->8->7->6->5` 并 `0x0255` 正常退出；重进后 `5->6` 且 `0x024c` 放行拍照。
+- **真机发现的显示缺陷**：装镜头时版本页为 5 行奇数表（`C / LF / LT / WL / ER`，`0x10756CD8`），`LT` 位于 `(324, 172, 482, 208)`；原 `refresh_widget()` 写死清底 `(320, 144, 720, 192)`（4 行无镜头位置 `148..184`），削到 `LF` 下半截并漏清 `LT` 下半截导致字形叠乱。
 
-## 3. M11 v2 修复与验证（仅离线已过；真机待测）
-- **核心修复**（`src/media/m11_sel.c`）：
-  - 未知/释放/背景事件原样放行并保持 `page_open=1`；
-  - 改用 `GET_TOP_PAGE_FN (0x104584D2)` 校验 `page_obj` / `page_id=0x0258` 自动关闭非 ◀ 退出；
-  - 支持方向键（`0x253`/`0x254`）、拨盘（`0x26D`/`0x26E`）、▶/居中OK/OK（`0x256`/`0x25B`/`0x27E`）开关 `[LV]`；显式退出键：`0x255`/`0x270`/`0x24F`/`0x250`/`0x2D4`；
-  - 新增 1,024 B 环形按键诊断缓冲（`M11K.BIN`，60 条事件，仅在进入版本页时写卡，无同步卡顿）；解析器：`presets.unpack_m11_klog()`。
-- **产物**：`outputs/phase4/m11/M11.wlcp` = `cli/WL.PAT`（`cmp` 一致），**`2,081,552` B**（余量 `15,624` B），SHA-256 `ca51e21ed306f566c3f153137120c2688f20cbcce3f6f9c99b77e9eceba1e9e0`。
+## 3. M11 v2.1 修复与验证（仅离线已过；真机待测）
+- **修复**（`src/media/m11_sel.c`）：`refresh_widget()` 改为实时读取原厂 `0x104D0548` 写入 `val_widget+0x10..0x16` 的真实矩形坐标清底（4 行无镜头清 `(320, 146, 720, 188)`，5 行带镜头清 `(320, 170, 720, 212)`）。
+- **产物**：`outputs/phase4/m11/M11.wlcp` = `cli/WL.PAT`（`cmp` 一致），**`2,081,684` B**，SHA-256 `37198a8a5705cad73989bd97cdb08402e7258000bbf51de9fb593e4ccf81dd8e`。
 - **离线门禁 `/usr/bin/python3 tools/fast_gate.py m11`：✅ 全绿**
-  - L1：40 重定位、8 注入点、1 init、零 VFP/`__aeabi`。
-  - L2：`test_m11.py` + `m9/lut_combo/lv_lut` 20/20 通过（覆盖释放/背景事件、拨盘、居中 OK、`MENU`、非 ◀ 切页自动关闭、`M11K.BIN` 回环）。
-  - L3 QEMU（`m11-qemu-ghnaoc1p`）：`m11-en` / `m11-zh_hans` / `m11-zh_hant`（`ER=0x434c1302`、`published_m=2`、`Pool 8/16`、`pri_calls=[(0,40),(0,0)]×2`、`m11k_events=26`、`m11k_page_id=0x258`）+ `m11-slot0-off`（`ER=0x434c0000`），全部 `copy_reject=0`、`unmodeled=0`。
+  - L2：`test_m11.py` 新增 4 行/5 行/fallback 三种清底矩形断言，联合 4 套全过。
+  - L3 QEMU（`m11-qemu-n3t9002w`）：4 场景全过（`m11-en`/`zh_hans`/`zh_hant` 均 `ER=0x434c1302`、`m11k_events=26`、`m11k_page_id=0x258`、`Pool 8/16`；`slot0-off` `ER=0x434c0000`；`copy_reject=0`、`unmodeled=0`）。
   - 目视确认 `m11-en-slot2.png`（`LT 02 CLASSIC NEG [LV]`）与 `m11-en-slot2-lvoff.png`（`[--]`）清晰无残影。
-- **部署记录**：`outputs/phase4/m11/deployment-20261221-v2/verified.json`（已写入测试卡 `/dev/sda1` `5AD1-6B03` 全部 19 文件，v1 隔离为 `WL.11P`/`WL.11L`/`M9.11`/`LVR.11`，`cmp`/`sha256sum` 一致，`DCIM=795` 未变，已 `udisksctl unmount` 安全卸载）。
+- **部署记录**：`outputs/phase4/m11/deployment-20261221-v21/verified.json`（已写入 `/dev/sda1` `5AD1-6B03` 全部 19 文件，v2 隔离为 `WL.20P`/`WL.20L`/`M9.20`/`LVR.20`/`M11K.20`，`cmp`/`sha256sum` 一致，`DCIM=797` 未变，已 `udisksctl unmount` 安全卸载）。
 
 ## 4. 已核实 C 1.81 UI 地址（勿重复反汇编）
 - `FW_ROW_SITE = 0x104D03E8`（`40f211108df7e3fab8b1`）：固件版本页 `LT` 行注入点。
-- `MENU_KEY_FN = 0x103C6360`（`2de9f041044692f0b4f8`）：全局 UI 事件分发；`0x103C70F8` 派发 `KEY_RELEASE=0x0249`。
-- `GET_TOP_PAGE_FN = 0x104584D2`：返回当前顶层 `page_obj`，固件版本页 `[+2] == 0x0258`。
+- `0x10756CD8` / `0x10756D28`：奇/偶行数居中矩形表；`0x104D0548` 将 `(x0, y0, x1, y1)` 写入 `widget+0x10..0x16`。
+- `MENU_KEY_FN = 0x103C6360`（全局事件分发；`0x0249` 释放）；`GET_TOP_PAGE_FN = 0x104584D2`（版本页 `[+2]==0x0258`）。
 - `UI_FILL_RECT_FN = 0x1044D7EE`、`UI_DRAW_PAGE_FN = 0x1044F270`、`UI_FLUSH_FN = 0x1044BF70`。
 
-## 5. 机内验收步骤（M11 v2）
-1. 开机进「设定菜单 → 固件版本」页：默认 `LT 01 WARM33 [LV]`。
-2. 按 ▼ / 拨盘切 `02 CLASSIC NEG`、`01..08`、`00 OFF (STOCK)`；按 ▶ / OK 切 `[LV]`/`[--]`。
-3. 按 ◀ 退出版本页确认方向键恢复正常，拍一张照片确认不影响原厂拍摄。
-4. 若按键仍异常，插卡回读 `ZFC/M11K.BIN`（用 `presets.unpack_m11_klog` 解析事件码与 `page_open` 状态变化）。
+## 5. 机内验收（M11 v2.1）
+1. 装镜头进「设定菜单 → 固件版本」，连续按 ▲/▼/拨盘切换 `00..08`，确认 `LF` 行与 `LT` 行上下均清晰无削边、无重影。
+2. 按 ▶/居中 OK 切换 `[LV]`/`[--]`，按 ◀ 退出后确认菜单及拍照正常。
 
 ## 6. 后续待办（M12）
-- 结合已归档真机 `LVREF.BIN`（`m11-v1-r1-20261221/LVREF.BIN`）与 `desc+0x54` 3×3 矩阵（`0x20380B00/B64/B94`）、`desc+0xC0` 17 点表标定 `CMAT` + `TONE_LUT`，提升 `LVL07.BIN`（`TRI-X BW`）等实时取景拟合精度。
+- 结合已归档真机 `LVREF.BIN`（`m11-v1-r1-20261221/` 与 `m11-v2-r1-20261221/`）与 `desc+0x54` 3×3 矩阵（`0x20380B00/B64/B94`）、`desc+0xC0` 17 点表标定 `CMAT` + `TONE_LUT`。

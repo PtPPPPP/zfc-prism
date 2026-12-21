@@ -327,11 +327,21 @@ def test_m11_init_and_selector_key_machine():
     assert st["m9_init"][-1] is None and st["lv_init"][-1] is None
     assert er() == 0x434C0002
 
-    # DIAL_UP wraps -> 3, UP -> 2, DIAL_DOWN -> 3, DIAL_UP -> 2
+    # Real-RAM widget bounds: 4-row no-lens (148..184) and 5-row with-lens LF row (172..208)
+    real_widget = 0xC183CE00
+    uc.mem_write(real_widget + 0x10, struct.pack("<4H", 324, 148, 482, 184))
+    call("m11_register_widget", [M11_ARENA_ADDR, real_widget, 5])
     assert call("m11_on_key", [M11_ARENA_ADDR, M9_ARENA_ADDR, M9_LUT_ADDR, LV_ARENA_ADDR, 0x26D]) == 1
     assert display() == "03 PORTRA 400 [NL]"
+    assert st["fills"][-1] == (0, (320, 146, 720, 188), 0xff)
+
+    uc.mem_write(real_widget + 0x10, struct.pack("<4H", 324, 172, 482, 208))
     assert call("m11_on_key", [M11_ARENA_ADDR, M9_ARENA_ADDR, M9_LUT_ADDR, LV_ARENA_ADDR, 0x253]) == 1
     assert display() == "02 CLASSIC NEG [LV]"
+    assert st["fills"][-1] == (0, (320, 170, 720, 212), 0xff)
+
+    # Restore synthetic widget for remaining checks
+    call("m11_register_widget", [M11_ARENA_ADDR, 0x99880010, 5])
     assert call("m11_on_key", [M11_ARENA_ADDR, M9_ARENA_ADDR, M9_LUT_ADDR, LV_ARENA_ADDR, 0x26E]) == 1
     assert display() == "03 PORTRA 400 [NL]"
     assert call("m11_on_key", [M11_ARENA_ADDR, M9_ARENA_ADDR, M9_LUT_ADDR, LV_ARENA_ADDR, 0x26D]) == 1

@@ -444,12 +444,28 @@ static U next_slot(U mask, U cur, int dir) {
 
 static void refresh_widget(struct m11_box *s) {
     if (!s->val_widget) return;
-    /* Hidden text does not erase pixels. Clear only the LT value in the
-       C 1.81 menu bitmap (exclusive right/bottom, RGBA opaque black). */
+    /* Hidden text does not erase pixels. Read the runtime widget bounds
+       written by 0x104D0548 (+0x10..+0x16) so 4-row (no lens) and 5-row
+       (with lens LF row) clear the exact LT value row without clipping neighbors. */
     FN2(SHOW_FN)(s->val_widget, 0);
+    U x0 = 320u, y0 = 144u, x1 = 720u, y1 = 192u;
+    if (s->val_widget >= 0xc0000000u) {
+        U wx0 = (U)HALF(s->val_widget + 0x10u);
+        U wy0 = (U)HALF(s->val_widget + 0x12u);
+        U wx1 = (U)HALF(s->val_widget + 0x14u);
+        U wy1 = (U)HALF(s->val_widget + 0x16u);
+        if (wx1 > wx0 && wy1 > wy0 && wy1 <= 960u) {
+            x0 = (wx0 >= 4u) ? (wx0 - 4u) : 0u;
+            y0 = (wy0 >= 2u) ? (wy0 - 2u) : 0u;
+            x1 = wx1;
+            if (x1 < wx0 + 396u) x1 = wx0 + 396u;
+            if (wx0 < 720u && x1 > 720u) x1 = 720u;
+            y1 = wy1 + 4u;
+        }
+    }
     volatile U rect[2];
-    rect[0] = 320u | (144u << 16);
-    rect[1] = 720u | (192u << 16);
+    rect[0] = (x0 & 0xffffu) | ((y0 & 0xffffu) << 16);
+    rect[1] = (x1 & 0xffffu) | ((y1 & 0xffffu) << 16);
     FN3(UI_FILL_RECT_FN)(0u, PTR(rect), 0xffu);
     FN3(SET_TEXT_FN)(PTR(s->display_text), s->val_slot, 0);
     FN2(BIND_FN)(s->val_widget, s->val_slot);
