@@ -1,5 +1,6 @@
-/* LV1: 60fps Liveview LVIIP/LVMIPU parameter redirector & stock table dumper.
- * Read-only on hl_params/lut_payload; only redirects transient mipu_desc slots. */
+/* LV2 (M12): 60fps Liveview LVIIP/LVMIPU parameter redirector & full LVR2 stock table dumper.
+ * Supports both LVL1 (legacy 1D/hue) and LVL2 (chroma33 + 3x3 CMAT + 17-word TONE17).
+ * Read-only on hl_params/lut_payload/[hl_params+0x35C]; only redirects transient mipu_desc slots. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,11 +18,15 @@ typedef uint32_t U;
 #define UNKNOWN 0xffffffffu
 #define LVLUT_BYTES 5120u
 #define LVREF_BYTES 4096u
-#define LVLUT_MAGIC 0x314c564cu /* 'LVL1' */
-#define LVREF_MAGIC 0x3152564cu /* 'LVR1' */
+#define LVLUT_MAGIC  0x314c564cu /* 'LVL1' */
+#define LVLUT2_MAGIC 0x324c564cu /* 'LVL2' */
+#define LVREF2_MAGIC 0x3252564cu /* 'LVR2' */
 #define GAMMA_BYTES 412u
 #define TONE_BYTES 516u
 #define HUE_BYTES 36u
+#define CMAT_BLOCK_BYTES 176u
+#define TONE17_BYTES 68u
+#define T88_BYTES 516u
 
 enum { LV_UNINIT = 0, LV_READY = 1, LV_MISSING = 2, LV_BAD_SIZE = 3, LV_BAD_MAGIC = 4, LV_IO_ERR = 5 };
 
@@ -41,6 +46,22 @@ static U checksum(const U *p, U n) {
     U h = 0;
     while (n--) h = h * 33u ^ *p++;
     return h;
+}
+
+static int32_t clamp_s(int32_t v, int32_t lo, int32_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int16_t read_s16_le(const unsigned char *p) {
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static void write_s16_le(unsigned char *p, int16_t v) {
+    uint16_t u = (uint16_t)v;
+    p[0] = (unsigned char)(u & 0xffu);
+    p[1] = (unsigned char)((u >> 8) & 0xffu);
 }
 
 static U open_file(U path, U mode, U *fd) {
@@ -71,21 +92,38 @@ struct lv_lut_file {
     unsigned char gamma[6][GAMMA_BYTES];
     unsigned char tone[4][TONE_BYTES];
     unsigned char hue[HUE_BYTES];
-    unsigned char pad[484];
+    /* LVL2 extension block (484 B total, previously pad[484]) */
+    U cmat_flags;
+    U cmat_shift;
+    U tone17_mask;
+    U ext_reserved;
+    int16_t cmat[3][9];
+    int16_t cmat_pad;
+    unsigned char tone17[2][TONE17_BYTES];
+    unsigned char pad[276];
 };
 
 struct lv_ref_file {
     U magic, version, bytes, lut_status;
     U lut_flags, lut_hash, seen_commits, applied_frames;
     U ref_captured, last_mipu_id, gamma_slots_seen, tone_slots_seen;
-    U hue_seen, reserved[2], hash;
+    U hue_seen, desc_seen_lo, desc_seen_hi, hash;
     unsigned char stock_gamma[GAMMA_BYTES];
     unsigned char stock_tone[TONE_BYTES];
     unsigned char stock_hue[HUE_BYTES];
-    unsigned char pad[3068];
+    /* LVR2 extension block (3068 B total, previously pad[3068]) */
+    U cmat_seen;
+    U tone17_seen;
+    U t88_seen;
+    U cmat_applied;
+    unsigned char stock_cmat[CMAT_BLOCK_BYTES];
+    unsigned char stock_tone17[2][TONE17_BYTES];
+    unsigned char stock_t88[T88_BYTES];
+    unsigned char pad[2224];
 };
 
 struct lv_box {
+    /* First 13 words (offsets 0..51) MUST remain unchanged for m11_sel.c */
     U lut_status, lut_flags, lut_hash;
     U seen_commits, applied_frames, ref_captured, last_mipu_id;
     U gamma_slots_seen, tone_slots_seen, hue_seen;
@@ -93,6 +131,13 @@ struct lv_box {
     unsigned char stock_gamma[GAMMA_BYTES];
     unsigned char stock_tone[TONE_BYTES];
     unsigned char stock_hue[HUE_BYTES];
+    /* LVR2 runtime state & read-only captures */
+    U desc_seen_lo, desc_seen_hi;
+    U cmat_seen, tone17_seen, t88_seen, cmat_applied;
+    unsigned char stock_cmat[CMAT_BLOCK_BYTES];
+    unsigned char stock_tone17[2][TONE17_BYTES];
+    unsigned char stock_t88[T88_BYTES];
+    unsigned char cmat_stage[CMAT_BLOCK_BYTES];
     _Alignas(512) union {
         struct lv_lut_file f;
         unsigned char raw[LVLUT_BYTES + 512];
@@ -103,13 +148,38 @@ struct lv_box {
 
 _Static_assert(sizeof(struct lv_lut_file) == LVLUT_BYTES, "lv_lut_file size");
 _Static_assert(sizeof(struct lv_ref_file) == LVREF_BYTES, "lv_ref_file size");
-_Static_assert(offsetof(struct lv_box, ref_wire) == 6656 &&
-               offsetof(struct lv_box, readback) == 10752 &&
-               offsetof(struct lv_box, text) == 14848 &&
-               sizeof(struct lv_box) == 15360, "lv_box offsets");
+_Static_assert(offsetof(struct lv_box, lut_status) == 0u &&
+               offsetof(struct lv_box, writer) == 48u, "m11_sel ABI offsets");
+_Static_assert(offsetof(struct lv_box, lut) == 2048u &&
+               offsetof(struct lv_box, ref_wire) == 7680u &&
+               offsetof(struct lv_box, readback) == 11776u &&
+               offsetof(struct lv_box, text) == 15872u &&
+               sizeof(struct lv_box) == 16384u, "lv_box offsets");
 
 static void copy_bytes(unsigned char *dst, U src_addr, U n) {
     for (U i = 0; i < n; i++) dst[i] = BYTE(src_addr + i);
+}
+
+static void apply_cmat_slot(unsigned char *stage, U off, const int16_t *mat, int compose, U shift, int32_t lim) {
+    unsigned char *dst = stage + off;
+    if (!compose) {
+        for (U i = 0; i < 9u; i++) {
+            write_s16_le(dst + i * 2u, (int16_t)clamp_s((int32_t)mat[i], -lim, lim));
+        }
+        return;
+    }
+    int32_t s[9];
+    for (U i = 0; i < 9u; i++) s[i] = (int32_t)read_s16_le(dst + i * 2u);
+    int32_t half = shift ? (1 << (shift - 1u)) : 0;
+    for (U r = 0; r < 3u; r++) {
+        for (U c = 0; c < 3u; c++) {
+            int32_t acc = (int32_t)mat[r * 3u + 0u] * s[0u + c] +
+                          (int32_t)mat[r * 3u + 1u] * s[3u + c] +
+                          (int32_t)mat[r * 3u + 2u] * s[6u + c];
+            int32_t val = (acc + half) >> shift;
+            write_s16_le(dst + (r * 3u + c) * 2u, (int16_t)clamp_s(val, -lim, lim));
+        }
+    }
 }
 
 void lv_init(struct lv_box *x, U lut_path) {
@@ -151,7 +221,9 @@ void lv_init(struct lv_box *x, U lut_path) {
         const struct lv_lut_file *lf = &x->lut.f;
         const U *words = (const U *)lf;
         U h = checksum(words, 15) ^ checksum(words + 16, LVLUT_BYTES / 4u - 16u);
-        if (lf->magic != LVLUT_MAGIC || lf->version != 1u || lf->bytes != LVLUT_BYTES || lf->hash != h) {
+        int hdr_ok = ((lf->magic == LVLUT_MAGIC && lf->version == 1u) ||
+                      (lf->magic == LVLUT2_MAGIC && lf->version == 2u));
+        if (!hdr_ok || lf->bytes != LVLUT_BYTES || lf->hash != h) {
             status = LV_BAD_MAGIC;
         } else {
             x->lut_flags = lf->flags;
@@ -167,13 +239,35 @@ void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
     x->seen_commits++;
     x->last_mipu_id = mipu_id;
 
-    U gamma_ptrs = RD(mipu_desc + 0x5c);
-    U tone_ptrs = RD(mipu_desc + 0x78);
-    U hue_ptr = RD(mipu_desc + 0xa8);
+    /* Record which mipu_desc slots are populated on hardware (0x00..0xCC). */
+    U lo = 0, hi = 0;
+    for (U idx = 0; idx < 32u; idx++) {
+        if (RD(mipu_desc + idx * 4u)) lo |= (1u << idx);
+    }
+    for (U idx = 0; idx < 20u; idx++) {
+        if (RD(mipu_desc + (32u + idx) * 4u)) hi |= (1u << idx);
+    }
+    x->desc_seen_lo |= lo;
+    x->desc_seen_hi |= hi;
+
+    U cmat_ptr = RD(mipu_desc + 0x54u);
+    U gamma_ptrs = RD(mipu_desc + 0x5cu);
+    U tone_ptrs = RD(mipu_desc + 0x78u);
+    U t88_ptr = RD(mipu_desc + 0x88u);
+    U hue_ptr = RD(mipu_desc + 0xa8u);
+    U tone17_ptrs = RD(mipu_desc + 0xc0u);
+
+    if (cmat_ptr) {
+        x->cmat_seen++;
+        if (!(x->ref_captured & 8u)) {
+            copy_bytes(x->stock_cmat, cmat_ptr, CMAT_BLOCK_BYTES);
+            x->ref_captured |= 8u;
+        }
+    }
 
     if (gamma_ptrs) {
         U mask = 0;
-        for (U i = 0; i < 6; i++) {
+        for (U i = 0; i < 6u; i++) {
             U ptr = RD(gamma_ptrs + i * 4u);
             if (ptr) {
                 mask |= (1u << i);
@@ -188,7 +282,7 @@ void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
 
     if (tone_ptrs) {
         U mask = 0;
-        for (U i = 0; i < 4; i++) {
+        for (U i = 0; i < 4u; i++) {
             U ptr = RD(tone_ptrs + i * 4u);
             if (ptr) {
                 mask |= (1u << i);
@@ -199,6 +293,17 @@ void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
             }
         }
         x->tone_slots_seen |= mask;
+    }
+
+    if (t88_ptr) {
+        U ptr = RD(t88_ptr);
+        if (ptr) {
+            x->t88_seen++;
+            if (!(x->ref_captured & 32u)) {
+                copy_bytes(x->stock_t88, ptr, T88_BYTES);
+                x->ref_captured |= 32u;
+            }
+        }
     }
 
     if (hue_ptr) {
@@ -212,11 +317,28 @@ void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
         }
     }
 
+    if (tone17_ptrs) {
+        U mask = 0;
+        for (U i = 0; i < 2u; i++) {
+            U ptr = RD(tone17_ptrs + i * 4u);
+            if (ptr) {
+                mask |= (1u << i);
+                if (!(x->ref_captured & 16u)) {
+                    copy_bytes(x->stock_tone17[i], ptr, TONE17_BYTES);
+                }
+            }
+        }
+        if (mask) {
+            x->tone17_seen |= mask;
+            if (!(x->ref_captured & 16u)) x->ref_captured |= 16u;
+        }
+    }
+
     if (x->lut_status == LV_READY) {
         const struct lv_lut_file *lf = &x->lut.f;
         U applied = 0;
         if ((lf->flags & 1u) && gamma_ptrs) {
-            for (U i = 0; i < 6; i++) {
+            for (U i = 0; i < 6u; i++) {
                 if ((lf->gamma_mask & (1u << i)) && RD(gamma_ptrs + i * 4u)) {
                     *(volatile U *)(uintptr_t)(gamma_ptrs + i * 4u) = PTR(lf->gamma[i]);
                     applied = 1u;
@@ -224,7 +346,7 @@ void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
             }
         }
         if ((lf->flags & 2u) && tone_ptrs) {
-            for (U i = 0; i < 4; i++) {
+            for (U i = 0; i < 4u; i++) {
                 if ((lf->tone_mask & (1u << i)) && RD(tone_ptrs + i * 4u)) {
                     *(volatile U *)(uintptr_t)(tone_ptrs + i * 4u) = PTR(lf->tone[i]);
                     applied = 1u;
@@ -234,6 +356,27 @@ void lv_hook(struct lv_box *x, U mipu_id, U mipu_desc) {
         if ((lf->flags & 4u) && hue_ptr && (lf->hue_mask & 1u) && RD(hue_ptr)) {
             *(volatile U *)(uintptr_t)hue_ptr = PTR(lf->hue);
             applied = 1u;
+        }
+        if (lf->magic == LVLUT2_MAGIC) {
+            if ((lf->flags & 16u) && tone17_ptrs) {
+                for (U i = 0; i < 2u; i++) {
+                    if ((lf->tone17_mask & (1u << i)) && RD(tone17_ptrs + i * 4u)) {
+                        *(volatile U *)(uintptr_t)(tone17_ptrs + i * 4u) = PTR(lf->tone17[i]);
+                        applied = 1u;
+                    }
+                }
+            }
+            if ((lf->flags & 8u) && cmat_ptr && (lf->cmat_flags & 7u)) {
+                copy_bytes(x->cmat_stage, cmat_ptr, CMAT_BLOCK_BYTES);
+                int compose = (lf->cmat_flags & 8u) != 0u;
+                U shift = lf->cmat_shift <= 16u ? lf->cmat_shift : 10u;
+                if (lf->cmat_flags & 1u) apply_cmat_slot(x->cmat_stage, 0x00u, lf->cmat[0], compose, shift, 4095);
+                if (lf->cmat_flags & 2u) apply_cmat_slot(x->cmat_stage, 0x14u, lf->cmat[1], compose, shift, 2047);
+                if (lf->cmat_flags & 4u) apply_cmat_slot(x->cmat_stage, 0x88u, lf->cmat[2], compose, shift, 4095);
+                *(volatile U *)(uintptr_t)(mipu_desc + 0x54u) = PTR(x->cmat_stage);
+                x->cmat_applied++;
+                applied = 1u;
+            }
         }
         if (applied) {
             dsb();
@@ -291,8 +434,8 @@ U lv_export(struct lv_box *x, U ref_path, U log_path) {
 
     struct lv_ref_file *w = &x->ref_wire;
     for (U k = 0; k < sizeof *w / 4u; k++) ((U *)w)[k] = 0;
-    w->magic = LVREF_MAGIC;
-    w->version = 1;
+    w->magic = LVREF2_MAGIC;
+    w->version = 2u;
     w->bytes = sizeof *w;
     w->lut_status = x->lut_status;
     w->lut_flags = x->lut_flags;
@@ -304,9 +447,19 @@ U lv_export(struct lv_box *x, U ref_path, U log_path) {
     w->gamma_slots_seen = x->gamma_slots_seen;
     w->tone_slots_seen = x->tone_slots_seen;
     w->hue_seen = x->hue_seen;
+    w->desc_seen_lo = x->desc_seen_lo;
+    w->desc_seen_hi = x->desc_seen_hi;
     for (U i = 0; i < GAMMA_BYTES; i++) w->stock_gamma[i] = x->stock_gamma[i];
     for (U i = 0; i < TONE_BYTES; i++) w->stock_tone[i] = x->stock_tone[i];
     for (U i = 0; i < HUE_BYTES; i++) w->stock_hue[i] = x->stock_hue[i];
+    w->cmat_seen = x->cmat_seen;
+    w->tone17_seen = x->tone17_seen;
+    w->t88_seen = x->t88_seen;
+    w->cmat_applied = x->cmat_applied;
+    for (U i = 0; i < CMAT_BLOCK_BYTES; i++) w->stock_cmat[i] = x->stock_cmat[i];
+    for (U j = 0; j < 2u; j++)
+        for (U i = 0; i < TONE17_BYTES; i++) w->stock_tone17[j][i] = x->stock_tone17[j][i];
+    for (U i = 0; i < T88_BYTES; i++) w->stock_t88[i] = x->stock_t88[i];
     w->hash = checksum((const U *)w, 15) ^ checksum((const U *)w + 16, sizeof *w / 4u - 16u);
     barrier();
     x->writer = 0;

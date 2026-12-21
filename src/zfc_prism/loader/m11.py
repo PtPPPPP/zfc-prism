@@ -170,7 +170,18 @@ def install_m11(plan, m9_kernel, m9_symbols, lv_kernel, lv_symbols, m11_kernel, 
         {c('r0', m11_arena + OFF_DISPLAY_TEXT)}
         mov r1, r6;
         movs r2, #0;
+        ldrb r3, [r0, #1];
+        cbnz r3, lt_ascii;
+        movs r2, #59;
+        {invoke(0x1044cf1e, thumb=True)}
+        movs r3, #3;
+        str r3, [r5, #12];
+        b lt_bind;
+    lt_ascii:
         {invoke(cfg.set_text, thumb=True)}
+        movs r3, #2;
+        str r3, [r5, #12];
+    lt_bind:
         adds r2, r6, #1;
         strh r2, [sp, #0x74];
         mov r0, r5;

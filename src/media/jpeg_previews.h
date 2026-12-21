@@ -1,0 +1,114 @@
+/* C 1.81 still JPEG previews. Process a separate, non-cacheable lease;
+ * never modify the camera's input planes, queue message or descriptor. */
+static int preview_layout(U bit,U sy,U pitch,U gap) {
+    /* Both observed banks in M8 v2, including the eight padded 1664-byte
+       rows separating the 1620x1080 planes. */
+    if(bit==1) return pitch==1664 && gap==1810432 &&
+        (sy==0xcea84800u || sy==0xcef1fe00u);
+    if(bit==2) return pitch==640 && gap==271360 &&
+        (sy==0xcea00000u || sy==0xcee9b600u);
+    return bit==4 && pitch==160 && gap==19200 &&
+        (sy==0xcedf8800u || sy==0xcf293e00u);
+}
+
+static U preview_render(struct m9_box *x,U table) {
+    struct ml *p=ml_of(x);
+    struct audit *j=&x->j;
+    U pitch=p->stride,gap=p->preview_gap;
+    U rc=take(x);
+    if(rc==POOL_LOW && j->ownership==NONE) rc=spare(x);
+    if(rc) return rc;
+    U in=PTR(x->in),out=PTR(x->out);
+    /* ml_row accepts the aligned pitch, never the odd tail of 1620.
+       Transform only active pairs. Padding is private and deterministic. */
+    for(U k=p->d.width;k<pitch;k+=4) {
+        *(U *)(uintptr_t)(out+k)=0;
+        *(U *)(uintptr_t)(out+pitch+k)=0x80808080u;
+    }
+    set_pri(WORK_PRI);
+    for(U y=0;y<p->d.height;y++) {
+        if(!(y&63u) && expired(x,lb2_now(9))) break;
+        U off=y*pitch;
+        ml_row(in,x->src_y+off,pitch);
+        ml_row(in+pitch,x->src_y+gap+off,pitch);
+        nv65_pairs(table,in,in+pitch,out,out+pitch,p->d.width/2);
+        ml_row(j->base+off,out,pitch);
+        ml_row(j->base+gap+off,out+pitch,pitch);
+        j->rows++;
+    }
+    dsb();
+    set_pri(0);
+    T end=lb2_now(10);
+    j->elapsed=(U)(end-x->start);
+    return j->rows==p->d.height && !expired(x,end) ? PUBLISHED : TIMEOUT;
+}
+
+/* A single preview can be submitted repeatedly as JPEG quality changes.
+ * Rebind the same processed planes on every attempt, even if stock code
+ * reconstructs its parameter block. Never release an in-flight lease. */
+static void preview_bind(struct m9_box *x,U msg,U params) {
+    struct ml *p=ml_of(x);
+    struct audit *j=&x->j;
+    U y=RD(params+112),gap=p->preview_gap;
+    if(RD(msg+20)!=j->desc || BYTE(params+24)!=1 ||
+       HALF(params+26)!=p->d.width || HALF(params+28)!=p->d.height ||
+       (y!=x->src_y && y!=j->base) || RD(params+116)!=y+gap ||
+       RD(params+120)!=p->stride || RD(params+124)!=p->stride) {
+        j->status=PARAM_CHANGED;
+        return;
+    }
+    dsb();
+    *(U *)(uintptr_t)(params+112)=j->base;
+    *(U *)(uintptr_t)(params+116)=j->base+gap;
+    j->codec_valid=0;
+    j->submits++;
+}
+
+static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
+    if(!enter(&x->writer)) return original(msg,0);
+    struct ml *p=ml_of(x);
+    struct audit *j=&x->j;
+    U i=bit>>1, *log=p->preview_diag[i];
+    U y=RD(d+20),pitch=RD(d+12),gap=RD(d+24)-y;
+    U queued=__atomic_exchange_n(&p->pv_msg[i],0,__ATOMIC_ACQ_REL);
+    T now=lb2_now(0);
+    U rc=UNSEEN;
+    if((p->preview_mask&bit) && x->lut_status==LUT_READY &&
+       !x->quarantined && x->lut_hash==p->preview_hash) {
+        p->preview_mask&=~bit;
+        if(queued!=msg || RD(msg+12)!=0x1021640b || now<p->pv_at[i] ||
+           now-p->pv_at[i]>=8000000u) rc=NOT_SYNC;
+        else if(BYTE(d)!=1 || RD(d+16)!=pitch || BYTE(0xc265d2e4)!=2 ||
+                !preview_layout(bit,y,pitch,gap)) rc=BAD_LAYOUT;
+        else {
+            for(U k=0;k<32;k++) ((U *)j)[k]=0;
+            p->d.width=HALF(d+2); p->d.height=HALF(d+4);
+            p->stride=pitch; p->preview_gap=gap;
+            x->src_y=y; x->start=now; j->desc=d;
+            j->status=preview_render(x,table);
+            x->owner=msg; x->armed=j->status==PUBLISHED;
+            U result=original(msg,0);
+            x->armed=0; x->owner=0; p->preview_gap=0;
+            if(j->ownership==OWNED) {
+                if(j->submits!=j->completions) {
+                    j->ownership=QUARANTINE; j->status=NO_COMPLETION;
+                    x->quarantined=1;
+                } else {
+                    if(j->status==PUBLISHED && (!j->submits || result!=1 ||
+                       !j->codec_valid || j->codec_status || !j->codec_bytes))
+                        j->status=ENCODE_ERROR;
+                    release(x);
+                    if(j->ownership!=RETURNED || (j->error&~2u)) x->quarantined=1;
+                }
+            }
+            log[0]=j->status; log[1]=y; log[2]=j->rows; log[3]=j->elapsed;
+            log[4]=j->submits; log[5]=j->completions; log[6]=j->codec_bytes;
+            log[7]=j->ownership;
+            barrier(); x->writer=0;
+            return result;
+        }
+        log[0]=rc; log[1]=y;
+    }
+    barrier(); x->writer=0;
+    return original(msg,0);
+}

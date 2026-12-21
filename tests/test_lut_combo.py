@@ -450,5 +450,5 @@ def test_combo_unicorn_end_to_end(stock, artifact, tmp_path, include_lvlut):
     assert parsed["lut_check"]["sample_mismatches"] == 0
     read_m9.verify_log_line(files["A:\\ZFC\\WL.LOG"], parsed)
     ref_info = fl.inspect_ref(files["A:\\ZFC\\LVREF.BIN"])
-    assert ref_info["header"]["ref_captured"] == 7
+    assert ref_info["header"]["ref_captured"] == 15
     assert files["A:\\ZFC\\LVREF.BIN"][64 : 64 + 412] == stock_gamma

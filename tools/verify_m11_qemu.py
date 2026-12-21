@@ -44,6 +44,7 @@ from zfc_prism.loader.card_loader import ZfcLoaderConfig
 from zfc_prism.loader.lv_lut import LVREF_BYTES
 from zfc_prism.loader.m9 import LUT65_BYTES, WIRE_SIZE
 from zfc_prism.presets import (
+    PRESET_LABELS_ZH,
     generate_preset_cube_array,
     pack_lut_cfg,
     pack_lut_names,
@@ -66,6 +67,18 @@ GAP = 20668416
 LW, LH, LP = 5568, 3712, 5568
 
 
+def check_label(path):
+    """Check pixels too: C 1.81 renders missing characters as solid boxes."""
+    import numpy as np
+    from PIL import Image
+    with Image.open(path) as frame:
+        ink = np.asarray(frame.convert("L"))[146:188, 380:565] > 200
+    assert ink.sum() > 300, f"blank LT label in {path}"
+    squares = np.lib.stride_tricks.sliding_window_view(ink, (12, 12))
+    assert not squares.all(axis=(-2, -1)).any(), f"missing LT glyph in {path}"
+    return path
+
+
 def press_key(s, ev: int, *, wait: float = 0.0):
     s.input(MENU_KEY_FN, [ev])
     s.input(MENU_KEY_FN, [KEY_RELEASE])
@@ -78,9 +91,9 @@ def _make_presets(out: Path, count: int = 3):
     for i in range(count):
         name, title, arr = generate_preset_cube_array(i)
         cpath = write_cube(out / f"preset_{i+1:02d}.cube", title, arr)
-        names.append(name)
+        names.append(PRESET_LABELS_ZH[i])
         luts.append(nv65_table.pack_cube(cpath))
-        lvl, _ = fl.fit_cube_to_lvlut(cpath)
+        lvl, _ = fl.fit_cube_to_lvlut(cpath, version=2, cmat_flags=0)
         lvls.append(lvl)
     return names, luts, lvls
 
@@ -96,7 +109,8 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         fd.mkdir_and_write("ZFC", f"LUT{i:02d}.BIN", lut)
         fd.mkdir_and_write("ZFC", f"LVL{i:02d}.BIN", lvl)
     fd.mkdir_and_write("ZFC", "LUTNAM.BIN", pack_lut_names(names))
-    fd.mkdir_and_write("ZFC", "LUTCFG.BIN", pack_lut_cfg(1, 1))
+    slot = 7 if lang == "zh_hans" else 1
+    fd.mkdir_and_write("ZFC", "LUTCFG.BIN", pack_lut_cfg(slot, 1))
 
     cfg = ZfcLoaderConfig()
     s = display_session.Session(
@@ -125,15 +139,18 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
             assert s.remote.command(f"M{a:x},{len(b):x}:" + b.hex()) == "OK"
 
         def display_str():
-            return mem(sel["arena"] + 80, 32).split(b"\x00", 1)[0].decode("ascii", errors="replace")
+            raw = mem(sel["arena"] + 80, 32)
+            if raw[1] == 0:
+                return raw.decode("utf-16le", errors="replace").split(chr(0), 1)[0]
+            return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
 
         def er():
             return word(cfg.page0_record + 32)
 
-        # Boot must auto-select Slot 1
-        assert mem(m9["lut"], LUT65_BYTES) == luts[0]
+        # Boot with the selected card slot, including a monochrome cold boot.
+        assert mem(m9["lut"], LUT65_BYTES) == luts[slot-1]
         assert word(lv["arena"]) == 1
-        assert display_str() == "01 WARM33 [LV]"
+        assert display_str() == f"{slot:02} {names[slot-1]} [LV]"
 
         # Open Firmware Version page
         s.input(PROP_SET_FN, [PROP_LANGUAGE_ID, lang_id])
@@ -148,55 +165,66 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
                 s.run_for(0.8)
         s.run_for(1)
 
-        assert er() == 0x434C1300, f"{er():#x}"
+        assert er() == 0x434C0300 | (slot << 12), f"{er():#x}"
+        if slot == 7:
+            check_label(s.frame(f"{label}-boot7"))
+            for _ in range(3):   # 07 -> 08 -> OFF -> 01
+                press_key(s, KEY_DOWN, wait=0.4)
         # Real-hardware caller 0x103C708A immediately emits KEY_RELEASE (0x249) and background events.
         for noise_ev in (KEY_RELEASE, EV_REDRAW, EV_SYS_216, EV_SYS_181):
             s.input(MENU_KEY_FN, [noise_ev])
         assert word(sel["arena"] + 16) == 1, "page_open cleared prematurely by non-exit event"
         assert word(sel["arena"] + 76) == 0x0258, f"unexpected page_id {word(sel['arena'] + 76):#x}"
-        assert display_str() == "01 WARM33 [LV]", display_str()
-        p_s1 = s.frame(f"{label}-slot1").read_bytes()
+        assert display_str() == "01 自然暖色 [LV]", display_str()
+        p_s1 = check_label(s.frame(f"{label}-slot1")).read_bytes()
 
         # DOWN + release -> Slot 2
         press_key(s, KEY_DOWN, wait=0.8)
-        assert display_str() == "02 CLASSIC NEG [LV]", display_str()
+        assert display_str() == "02 冷暖对比 [LV]", display_str()
         assert mem(m9["lut"], LUT65_BYTES) == luts[1]
         assert er() == 0x434C2300, f"{er():#x}"
-        p_s2 = s.frame(f"{label}-slot2").read_bytes()
+        p_s2 = check_label(s.frame(f"{label}-slot2")).read_bytes()
         assert p_s2 != p_s1, "LCD did not visually repaint on KEY_DOWN"
 
         # RIGHT + release -> toggle LV OFF
         press_key(s, KEY_RIGHT, wait=0.8)
-        assert display_str() == "02 CLASSIC NEG [--]", display_str()
+        assert display_str() == "02 冷暖对比 [--]", display_str()
         assert word(lv["arena"]) == 2
         assert er() == 0x434C2100, f"{er():#x}"
-        p_lvoff = s.frame(f"{label}-slot2-lvoff").read_bytes()
+        p_lvoff = check_label(s.frame(f"{label}-slot2-lvoff")).read_bytes()
         assert p_lvoff != p_s2, "LCD did not visually repaint on KEY_RIGHT"
 
         # OK_CENTER (0x25B) + release -> toggle LV ON
         press_key(s, KEY_OK_CENTER, wait=0.5)
-        assert display_str() == "02 CLASSIC NEG [LV]", display_str()
+        assert display_str() == "02 冷暖对比 [LV]", display_str()
         assert word(lv["arena"]) == 1
         assert er() == 0x434C2300, f"{er():#x}"
 
         # DIAL_DOWN (0x26E) -> Slot 3, DIAL_UP (0x26D) -> Slot 2
         press_key(s, DIAL_DOWN, wait=0.5)
-        assert display_str() == "03 PORTRA 400 [LV]", display_str()
+        assert display_str() == "03 柔和人像 [LV]", display_str()
         press_key(s, DIAL_UP, wait=0.5)
-        assert display_str() == "02 CLASSIC NEG [LV]", display_str()
+        assert display_str() == "02 冷暖对比 [LV]", display_str()
 
         # UP -> Slot 1, UP -> Slot 0 (OFF), DOWN -> Slot 1
         press_key(s, KEY_UP, wait=0.5)
-        assert display_str() == "01 WARM33 [LV]", display_str()
+        assert display_str() == "01 自然暖色 [LV]", display_str()
         press_key(s, KEY_UP, wait=0.5)
         assert display_str() == "00 OFF (STOCK)", display_str()
         assert word(m9["arena"] + 176) == 2 and word(lv["arena"]) == 2
         assert er() == 0x434C0000, f"{er():#x}"
         press_key(s, KEY_DOWN, wait=0.5)
-        assert display_str() == "01 WARM33 [LV]", display_str()
+        assert display_str() == "01 自然暖色 [LV]", display_str()
         assert er() == 0x434C1300, f"{er():#x}"
         assert mem(m9["lut"], LUT65_BYTES) == luts[0]
 
+        if slot == 7:
+            for current in range(2, 9):
+                press_key(s, KEY_DOWN, wait=0.4)
+                assert display_str() == f"{current:02} {names[current-1]} [LV]"
+                check_label(s.frame(f"{label}-preset{current}"))
+            press_key(s, KEY_UP, wait=0.4)
+            assert mem(m9["lut"], LUT65_BYTES) == luts[6]
         # LEFT -> exits Firmware Version page cleanly and clears page_open
         press_key(s, KEY_LEFT, wait=0.8)
         assert word(sel["arena"] + 16) == 0
@@ -204,23 +232,26 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         # Pressing DOWN after exiting must pass through without changing active slot
         press_key(s, KEY_DOWN, wait=0.5)
         assert word(sel["arena"] + 16) == 0
-        assert display_str() == "01 WARM33 [LV]", display_str()
-        assert word(sel["arena"] + 4) == 1
+        assert display_str() == f"{slot:02} {names[slot-1]} [LV]", display_str()
+        assert word(sel["arena"] + 4) == slot
         # Restore Setup Menu cursor back onto Firmware Version before re-opening at end
         press_key(s, KEY_UP, wait=0.5)
 
-        # Liveview hook check on Slot 1
+        # Liveview hook check on Slot 1 (also populate [hl_params + 0x35C] for LVR2 CMAT capture)
         lv_raw = int(s.input(cfg.pool_alloc, [0x10000, 0])["registers"]["r0"], 16)
-        hl_params, lut_payload, aux_buf = lv_raw, lv_raw + 0x1000, lv_raw + 0x9000
-        put(hl_params, bytes(0xD400))
+        hl_params, lut_payload, aux_buf, cmat_obj = lv_raw, lv_raw + 0x1000, lv_raw + 0x9000, lv_raw + 0xD800
+        put(hl_params, bytes(0xE800))
+        stock_cmat = bytearray(176)
+        struct.pack_into("<9h", stock_cmat, 0x00, 1024, 0, 0, 0, 1024, 0, 0, 0, 1024)
+        put(cmat_obj + 0x2B8, bytes(stock_cmat))
         stock_gamma = bytes((i * 19 + 5) & 0xFF for i in range(412))
         put(lut_payload + 0x0798, stock_gamma)
         put(lut_payload + 0x195C, bytes((i * 41 + 17) & 0xFF for i in range(516)))
-        put(lut_payload + 0x2F70, bytes((i * 73 + 29) & 0xFF for i in range(36)))
+        put(lut_payload + 0x2F70, fl.STOCK_CHROMA33_REF)
         put(lut_payload + 0x39E9, b"\x01")
         put(lut_payload + 0x3A01, b"\x01")
         put(lut_payload + 0x39D9, b"\x01")
-        put(hl_params + 0x360, struct.pack("<II", lut_payload, aux_buf))
+        put(hl_params + 0x35C, struct.pack("<III", cmat_obj, lut_payload, aux_buf))
         lv_struct = 0xC236C298
         sf4, sf100 = word(lv_struct + 4), word(lv_struct + 0x100)
         put(lv_struct + 4, words(1))
@@ -270,6 +301,8 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         # Only the second shot sees pressure on Pool 8.
         clock = 2**32 - 10000
         pri_calls = []
+        preview_checks = []
+        bound = []
         for idx, src in enumerate((y1, y2)):
             if idx == 1:
                 p8_held = int(s.input(0x10126776, [pool8, 0])["registers"]["r0"], 16)
@@ -290,6 +323,8 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
                 if pc == 0x10035E48:
                     pri_calls.append((int(r["r0"], 16), int(r["r1"], 16)))
                     return {}
+                if pc == 0x1019F274:
+                    bound.append(struct.unpack("<II", mem(int(r["r1"], 16) + 112, 8)))
                 if pc == 0x1011AB98:
                     put(int(r["r2"], 16), words(1))
                     put(desc + 64, b"\x00")
@@ -301,27 +336,62 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
                 assert remote.command("G" + regs.hex()) == "OK"
                 return {}
 
-            s.input(m9["m9_start"], [m9["arena"], raw], observe=[m9["lb2_stamp"]], capture=m9_cap)
-            res = s.input(
-                0x10216314,
-                [raw],
-                seconds=200,
-                observe=[
-                    m9["lb2_stamp"],
-                    0x10035E48,
-                    0x1019F13A,
-                    0x1019F238,
-                    0x1011AB88,
-                    0x10054DB2,
-                    0x1019F274,
-                    0x1019F4D4,
-                    0x1011AB98,
-                    0x1019F1AA,
-                    0x1011AB80,
-                ],
-                capture=m9_cap,
-            )
-            assert not res["observation_limit_reached"]
+            def encode():
+                bound.clear()
+                s.input(m9["m9_start"], [m9["arena"], raw], observe=[m9["lb2_stamp"]], capture=m9_cap)
+                res = s.input(
+                    0x10216314,
+                    [raw],
+                    seconds=200,
+                    observe=[
+                        m9["lb2_stamp"],
+                        0x10035E48,
+                        0x1019F13A,
+                        0x1019F238,
+                        0x1011AB88,
+                        0x10054DB2,
+                        0x1019F274,
+                        0x1019F4D4,
+                        0x1011AB98,
+                        0x1019F1AA,
+                        0x1011AB80,
+                    ],
+                    capture=m9_cap,
+                )
+                assert not res["observation_limit_reached"]
+                assert bound
+            encode()
+            if idx == 1 and lang in ("zh_hans", "en"):
+                # Replay the measured pitches, gaps and both preview banks.
+                # Test actual bytes at the codec boundary, including the last
+                # active pair. The QEMU codec completion itself is simulated.
+                delta = 0x49B600 if slot == 7 else 0
+                for pw, ph, stride, sy, gap in (
+                    (1620, 1080, 1664, 0xCEA84800, 1810432),
+                    (640, 424, 640, 0xCEA00000, 271360),
+                    (160, 120, 160, 0xCEDF8800, 19200),
+                ):
+                    sy += delta
+                    uv = sy + gap
+                    last = (ph-1)*stride + pw-2
+                    offsets = (0, stride*(ph//2)+4, last)
+                    for off in offsets:
+                        put(sy + off, bytes([82, 151]))
+                        put(uv + off, bytes([64, 188]))
+                    buf = struct.pack("<BxHH6x4I", 1, pw, ph, stride, stride, sy, uv)
+                    put(desc, buf + bytes(224 - len(buf)))
+                    put(raw, bytes(12) + words(0x1021640B, 0x42181801, desc, 0))
+                    encode()
+                    expected = struct.pack("<I", read_m9.eval_nv65_pair(luts[slot-1], 0xBC409752))
+                    assert expected != bytes([82,151,64,188])
+                    if slot == 7:
+                        assert expected[2:] == bytes([128,128])
+                    for yout, cout in bound:
+                        assert yout != sy and cout == yout + gap, bound
+                        for off in offsets:
+                            assert mem(yout+off,2)+mem(cout+off,2) == expected
+                            assert mem(sy+off,2)+mem(uv+off,2) == bytes([82,151,64,188])
+                    preview_checks.append(dict(size=[pw,ph], slot=slot, y_y_cb_cr=list(expected)))
             if idx == 1:
                 assert word(pool8 + 28) == 1
                 s.input(0x10126782, [pool8, p8_held2])
@@ -334,12 +404,12 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         s.input(cfg.pool_free, [raw])
         after = pool_counts()
         assert after == before, (before, after)
-        assert pri_calls == [(0, 40), (0, 0), (0, 40), (0, 0)], pri_calls
+        assert pri_calls == [(0, 40), (0, 0)] * (2 + len(preview_checks)), pri_calls
 
         # Re-open Firmware Version page to export M9.BIN + LVREF.BIN + WL.LOG + M11K.BIN
         press_key(s, KEY_RIGHT, wait=1.0)
         final_er = er()
-        assert final_er == 0x434C1302, f"{final_er:#x}"
+        assert final_er == 0x434C0302 | (slot << 12), f"{final_er:#x}"
         expected_wire = mem(m9["wire"], WIRE_SIZE)
         expected_ref = mem(lv["ref_wire"], LVREF_BYTES)
         png_final = s.frame(f"{label}-final")
@@ -353,7 +423,7 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
     cfg_bin = fs.read_file("ZFC", "LUTCFG.BIN")
     klog_bin = fs.read_file("ZFC", "M11K.BIN")
     assert m9_bin == expected_wire and ref_bin == expected_ref
-    assert unpack_lut_cfg(cfg_bin) == {"active_slot": 1, "lv_enable": 1}
+    assert unpack_lut_cfg(cfg_bin) == {"active_slot": slot, "lv_enable": 1}
     klog = unpack_m11_klog(klog_bin)
     assert klog["page_id"] == 0x0258
     kactions = [(e["code"], e["action"]) for e in klog["events"]]
@@ -370,13 +440,21 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         (KEY_LEFT, "PASS_EXIT_KEY"),
     ):
         assert expected in kactions, f"missing {expected} in {kactions}"
-    parsed = read_m9.parse_bin(m9_bin, table=luts[0])
+    parsed = read_m9.parse_bin(m9_bin, table=luts[slot-1])
     log_info = read_m9.verify_log_line(wl_log, parsed)
     assert parsed["header"]["published_m"] == 2
     assert [sh["ml"]["pool"] for sh in parsed["shots"]] == [8, 16]
     assert parsed["lut_check"]["sample_mismatches"] == 0
+    for check in preview_checks:
+        pw, ph = check["size"]
+        rec = parsed["previews"][f"{pw}x{ph}"]
+        assert rec["status"] == 1 and rec["ownership"] == 2 and rec["rows"] == ph, rec
+        assert rec["submits"] == rec["completions"] > 0
     ref_info = fl.inspect_ref(ref_bin)
-    assert ref_info["header"]["ref_captured"] == 7
+    assert ref_info["header"]["version"] == 2
+    assert ref_info["header"]["ref_captured"] == 15
+    assert ref_info["cmat_seen"] >= 1
+    assert "0x54" in ref_info["desc_seen_offsets"]
 
     dev = (s.out / "devices.log").read_text(errors="replace")
     assert "Z30_LAB_UNMODELED" not in dev and "Z30_COPY_REJECT" not in dev
@@ -384,12 +462,14 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         label=label,
         er=hex(final_er),
         png_final=str(png_final),
+        preview_checks=preview_checks,
         published_m=2,
         pools=[8, 16],
         pool_counts_before=before,
         pool_counts_after=after,
         sample_mismatches=0,
-        lv_ref_captured=7,
+        lv_ref_captured=ref_info["header"]["ref_captured"],
+        lv_cmat_seen=ref_info["cmat_seen"],
         wl_log=log_info["line"],
         pri_calls=pri_calls,
         m11k_events=klog["total_events"],

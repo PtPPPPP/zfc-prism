@@ -252,6 +252,7 @@ static U expired(struct m9_box *x,T t) {
 
 #ifdef M10
 #include "m10.h"
+#include "jpeg_previews.h"
 #else
 static void sample_pair(struct m9_box *x,U sidx) {
     U off=((sidx*37u)&511u)*2u+((sidx&3u)*1024u);
@@ -348,6 +349,12 @@ static void configure(struct m9_box *x,U msg,U p) {
 }
 
 void m9_bind(struct m9_box *x,U msg,U p) {
+#ifdef M10
+    if(x->armed && x->owner==msg && ml_of(x)->preview_gap) {
+        preview_bind(x,msg,p);
+        return;
+    }
+#endif
     if(x->armed && x->owner==msg) configure(x,msg,p);
 }
 
@@ -368,6 +375,7 @@ static void record_shot(struct m9_box *x) {
     struct m9_shot *sh=x->shots+slot;
 #ifdef M10
     for(U k=0;k<12;k++) ((U *)&ml_of(x)->log[slot])[k]=((U *)&ml_of(x)->d)[k];
+    ml_of(x)->shot_hash[slot]=x->lut_hash;
 #endif
     sh->seq=x->cur_seq;
     sh->src_y=x->src_y;
@@ -394,6 +402,8 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     U d=RD(msg+20);
     U w=HALF(d+2),h=HALF(d+4),op=RD(msg+16);
 #ifdef M10
+    U bit=preview_bit(w,h);
+    if(bit && op==OP && !early) return preview_call(x,msg,d,bit,lut_buf);
     if(((w!=W || h!=H) && (w!=LW || h!=LH)) || op!=OP || early) return original(msg,early);
     U pitch=w==LW?LW:S;
 #else
@@ -503,6 +513,11 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     }
 
     record_shot(x);
+#ifdef M10
+    ml->preview_mask=j->status==PUBLISHED && !x->quarantined ? 7u : 0u;
+    ml->preview_hash=x->lut_hash;
+    for(U i=0;i<3;i++) for(U k=0;k<8;k++) ml->preview_diag[i][k]=0;
+#endif
     barrier(); x->writer=0;
     return result;
 }
@@ -596,6 +611,10 @@ U m9_export(struct m9_box *x,U path,U log) {
 #ifdef M10
     w->reserved[0]=0x30314c4d;
     for(U i=0;i<16*12;i++) w->reserved[1+i]=((U *)ml_of(x)->log)[i];
+    w->reserved[193]=0x31565250u; /* PRV1 */
+    for(U i=0;i<3;i++) for(U k=0;k<8;k++)
+        w->reserved[194+i*8+k]=ml_of(x)->preview_diag[i][k];
+    for(U i=0;i<16;i++) w->reserved[218+i]=ml_of(x)->shot_hash[i];
 #endif
     w->hash=checksum((const U *)w,15)^checksum((const U *)w+16,sizeof *w/4-16);
     barrier(); x->writer=0;

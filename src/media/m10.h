@@ -20,16 +20,38 @@ struct ml {
     U callback,init,task[32],config[8];
     U q_wr,q_msg[4];
     T q_at[4];
-    _Alignas(64) U gate,next,stop,table,stride,lease;
+    _Alignas(64) U gate,next,stop;
+    /* The immutable job parameters can share one line with the lease. */
+    _Alignas(64) U table;
+    U stride,lease;
     struct ml_diag d,log[16];
+    /* Last successful still and its three separately encoded previews. */
+    U preview_mask, preview_hash, preview_gap;
+    U preview_diag[3][8];
+    U shot_hash[16];
+    U pv_msg[3];
+    T pv_at[3];
 };
 _Static_assert(sizeof(struct ml)<=1536,"private area");
 static struct ml *ml_of(struct m9_box *x) { return (struct ml *)(x+1); }
+static U preview_bit(U w,U h) {
+    if(w==1620 && h==1080) return 1;
+    if(w==640 && h==424) return 2;
+    if(w==160 && h==120) return 4;
+    return 0;
+}
 static void ml_enqueue(struct m9_box *x,U msg) {
     if(RD(msg+16)!=OP || RD(msg+12)!=0x1021640b) return;
     U d=RD(msg+20),w=HALF(d+2),h=HALF(d+4);
-    if((w!=W || h!=H) && (w!=LW || h!=LH)) return;
+    if((w!=W || h!=H) && (w!=LW || h!=LH) && !preview_bit(w,h)) return;
     struct ml *p=ml_of(x);
+    U bit=preview_bit(w,h);
+    if(bit) {
+        U index=bit>>1;
+        p->pv_at[index]=lb2_now(5);
+        __atomic_store_n(&p->pv_msg[index],msg,__ATOMIC_RELEASE);
+        return;
+    }
     U s=p->q_wr++&3u;
     p->q_at[s]=lb2_now(5);
     __atomic_store_n(&p->q_msg[s],msg,__ATOMIC_RELEASE);

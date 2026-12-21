@@ -155,6 +155,11 @@ def _preset_matte_film(rgb: np.ndarray) -> np.ndarray:
     return np.clip(out, 0.0, 1.0)
 
 
+PRESET_LABELS_ZH = (
+    "自然暖色", "冷暖对比", "柔和人像", "暖调正片",
+    "蓝影暖光", "鲜艳风光", "高反差黑白", "柔和淡彩",
+)
+
 BUILTIN_PRESETS: list[tuple[str, str, object]] = [
     ("WARM33", "Warm 33 Film", _preset_warm33),
     ("CLASSIC NEG", "Classic Negative", _preset_classic_neg),
@@ -191,10 +196,14 @@ def write_cube(path: Path, title: str, lut_bgr: np.ndarray) -> Path:
 
 
 def pack_lut_names(names: list[str]) -> bytes:
-    """Pack up to 16 ASCII slot names into exact 512 B LUTNAM.BIN."""
+    """Legacy ASCII records or BOM-tagged UTF-16LE Chinese labels."""
     out = bytearray(LUTNAM_BYTES)
     for i in range(MAX_SLOTS):
-        raw = sanitize_name(names[i] if i < len(names) else f"SLOT {i + 1:02d}", NAME_STRIDE - 1).encode("ascii")
+        label = names[i] if i < len(names) else f"SLOT {i + 1:02d}"
+        if label and all("\u4e00" <= c <= "\u9fff" for c in label):
+            raw = b"\xff\xfe" + label[:5].encode("utf-16le")
+        else:
+            raw = sanitize_name(label, NAME_STRIDE - 1).encode("ascii")
         out[i * NAME_STRIDE : i * NAME_STRIDE + len(raw)] = raw
     return bytes(out)
 
@@ -204,8 +213,11 @@ def unpack_lut_names(data: bytes) -> list[str]:
         raise ValueError(f"LUTNAM.BIN length {len(data)} != {LUTNAM_BYTES}")
     out = []
     for i in range(MAX_SLOTS):
-        chunk = data[i * NAME_STRIDE : (i + 1) * NAME_STRIDE].split(b"\x00", 1)[0]
-        out.append(chunk.decode("ascii", errors="replace"))
+        chunk = data[i * NAME_STRIDE : (i + 1) * NAME_STRIDE]
+        if chunk.startswith(b"\xff\xfe"):
+            out.append(chunk[2:12].decode("utf-16le", errors="replace").split("\x00", 1)[0])
+        else:
+            out.append(chunk.split(b"\x00", 1)[0].decode("ascii", errors="replace"))
     return out
 
 

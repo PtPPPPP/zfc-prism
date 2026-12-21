@@ -161,9 +161,18 @@ def parse_bin(data: bytes, table: bytes | None = None) -> dict:
 
     ls = hdr["lut_status"]
     hdr["lut_status_name"] = LUT_STATUS_NAMES[ls] if ls < len(LUT_STATUS_NAMES) else f"UNKNOWN({ls})"
+    previews = {}
+    if words[977] == 0x31565250:
+        fields = ("status", "src_y", "rows", "elapsed_us", "submits", "completions", "codec_bytes", "ownership")
+        for i, size in enumerate(("1620x1080", "640x424", "160x120")):
+            start = 978 + 8*i
+            previews[size] = dict(zip(fields, words[start:start+8], strict=True))
+        for i, shot in enumerate(shots):
+            shot["lut_hash"] = words[1002+i]
     return dict(
         header=hdr,
         shots=shots,
+        previews=previews,
         lut_check=lut_check,
         sha256=hashlib.sha256(data).hexdigest(),
     )

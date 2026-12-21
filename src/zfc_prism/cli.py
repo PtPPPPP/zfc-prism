@@ -464,6 +464,7 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
         import tempfile
         from .presets import (
             BUILTIN_PRESETS,
+            PRESET_LABELS_ZH,
             generate_preset_cube_array,
             pack_lut_cfg,
             pack_lut_names,
@@ -479,7 +480,7 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
                 for idx in range(len(BUILTIN_PRESETS)):
                     name, title, arr = generate_preset_cube_array(idx)
                     cpath = write_cube(td_path / f"preset_{idx+1:02d}.cube", title, arr)
-                    cube_items.append((name, cpath))
+                    cube_items.append((PRESET_LABELS_ZH[idx], cpath))
             else:
                 if len(args.slots) > 16:
                     print("--slots supports at most 16 .cube files", file=sys.stderr)
@@ -500,7 +501,14 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
                 files_meta[lut_name] = {"path": str(lut_path), "bytes": len(lut_bytes), "sha256": sha256(lut_bytes), "name": name}
                 if not args.no_lvlut:
                     lvl_name = f"LVL{idx:02d}.BIN"
-                    lvl_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(cpath)
+                    lv_ver = int(args.lv_version) if args.lv_version is not None else 2
+                    lv_ref_p = pathlib.Path(args.lv_ref) if args.lv_ref else None
+                    lvl_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(
+                        cpath,
+                        version=lv_ver,
+                        cmat_flags=int(args.cmat_flags),
+                        ref_path=lv_ref_p,
+                    )
                     lvl_path = out_dir / lvl_name
                     lvl_path.write_bytes(lvl_bytes)
                     files_meta[lvl_name] = {"path": str(lvl_path), "bytes": len(lvl_bytes), "sha256": sha256(lvl_bytes), "fit_metrics": lv_metrics}
@@ -529,7 +537,14 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
                 "sha256": sha256(lut65_bytes),
             }
         if args.mode in ("combo", "lv1", "m11") and not args.no_lvlut:
-            lvlut_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(cube_path)
+            lv_ver = int(args.lv_version) if args.lv_version is not None else (2 if args.mode == "m11" else 1)
+            lv_ref_p = pathlib.Path(args.lv_ref) if args.lv_ref else None
+            lvlut_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(
+                cube_path,
+                version=lv_ver,
+                cmat_flags=int(args.cmat_flags),
+                ref_path=lv_ref_p,
+            )
             lvlut_path = out_dir / "LVLUT.BIN"
             lvlut_path.write_bytes(lvlut_bytes)
             files_meta["LVLUT.BIN"] = {
@@ -672,6 +687,9 @@ def main(argv: list[str] | None = None) -> int:
     p_lut.add_argument("--presets", action="store_true", help="Pack 8 built-in film presets into LUT01..08.BIN / LVL01..08.BIN (requires --mode m11)")
     p_lut.add_argument("--slots", nargs="+", help="Pack 1..16 custom .cube files into LUT01..nn.BIN / LVL01..nn.BIN (requires --mode m11)")
     p_lut.add_argument("--no-lvlut", action="store_true", help="Omit LVLUT.BIN / LVLxx.BIN even when --cube/--presets/--slots is passed")
+    p_lut.add_argument("--lv-version", type=int, choices=(1, 2), default=None, help="LVLUT format version (default: 2 for m11, 1 otherwise)")
+    p_lut.add_argument("--lv-ref", help="Optional verified camera LVREF.BIN (LVR1/LVR2) to calibrate chroma33/CMAT")
+    p_lut.add_argument("--cmat-flags", type=int, default=0, help="LVL2 CMAT bitmask (0=safe off, 1=slot0, 8=compose)")
     p_lut.set_defaults(func=_cmd_build_lut_card)
 
     args = ap.parse_args(argv)

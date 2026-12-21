@@ -7,6 +7,7 @@
   <a href="docs/PHASE4-M8-V1-ROUND2.md">实拍记录</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="integrations/zfc-qemu/README.md">QEMU 指南</a> ·
+  <a href="docs/troubleshooting/README.md">卡点与解决方案</a> ·
   <a href="#开发文档">开发文档</a>
 </p>
 

@@ -77,6 +77,7 @@ HOOK_ADDRS = {
     0x1002C20C: "cache_inv",
     0x1002C1E4: "cache_clean",
     0x1044CEC2: "set_text",
+    0x1044CF1E: "set_wide",
     0x1044C68A: "bind",
     0x1044C674: "show",
     0x1044D7EE: "fill_rect",
@@ -103,6 +104,7 @@ def _new_emu(files: dict[str, bytes]):
     uc.mem_map(0x10000000, 0x00600000)
     uc.mem_map(BASE, 0x00200000)
     uc.mem_map(0xC1800000, 0x00040000)
+    uc.mem_map(0xC2014000, 0x1000)
     uc.mem_write(BASE, kernel)
     uc.mem_write(SD_FLAG, b"\x03")
     uc.mem_write(FAKE_FW_PAGE, struct.pack("<HH", 2, 0x0258))
@@ -189,6 +191,11 @@ def _new_emu(files: dict[str, bytes]):
             state["fds"].pop(r0, None)
             ret = 0
         elif name in ("cache_inv", "cache_clean"):
+            ret = 0
+        elif name == "set_wide":
+            assert r2 == 59
+            emu.mem_write(0xC2014758, bytes.fromhex("13246402"))
+            state["widget_text"] = bytes(emu.mem_read(r0, 32)).decode("utf-16le").split(chr(0), 1)[0]
             ret = 0
         elif name == "set_text":
             state["widget_text"] = read_cstr(r0)
@@ -434,8 +441,28 @@ def test_m11_cli_presets_build(tmp_path: Path):
     assert (out / "WL.PAT").exists()
     assert len((out / "WL.PAT").read_bytes()) - 24 <= 0x200000
     assert (out / "LUTNAM.BIN").stat().st_size == LUTNAM_BYTES
+    from zfc_prism.presets import PRESET_LABELS_ZH
+    assert unpack_lut_names((out / "LUTNAM.BIN").read_bytes())[:8] == list(PRESET_LABELS_ZH)
     assert (out / "LUTCFG.BIN").stat().st_size == LUTCFG_BYTES
     assert unpack_lut_cfg((out / "LUTCFG.BIN").read_bytes()) == {"active_slot": 1, "lv_enable": 1}
     for i in range(1, 9):
         assert (out / f"LUT{i:02d}.BIN").stat().st_size == 512 + 65 * 65 * 65 * 4
         assert (out / f"LVL{i:02d}.BIN").stat().st_size == 5120
+
+
+def test_chinese_selector_font_and_ascii_fallback():
+    files = {
+        r"A:\ZFC\LUT01.BIN": b"L1",
+        r"A:\ZFC\LVL01.BIN": b"V1",
+        r"A:\ZFC\LUTNAM.BIN": pack_lut_names(["高反差黑白"]),
+    }
+    uc, st, call, _, _ = _new_emu(files)
+    args = [M11_ARENA_ADDR, M9_ARENA_ADDR, M9_LUT_ADDR, LV_ARENA_ADDR]
+    call("m11_init", args)
+    call("m11_page_open", [M11_ARENA_ADDR, M9_ARENA_ADDR, LV_ARENA_ADDR, FAKE_FW_PAGE])
+    call("m11_register_widget", [M11_ARENA_ADDR, 0x99880010, 5])
+    for key, expected in ((0x256, "01 高反差黑白 [--]"), (0x253, "00 OFF (STOCK)"),
+                          (0x254, "01 高反差黑白 [--]")):
+        assert call("m11_on_key", [*args, key]) == 1
+        assert st["widget_text"] == expected
+    assert bytes(uc.mem_read(0xC2014758, 4)) == bytes.fromhex("02246402")

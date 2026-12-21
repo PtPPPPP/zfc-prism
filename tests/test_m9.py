@@ -298,7 +298,8 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     # range once, and map the full output before the M-only helper.
     if ml:
         e.map_region(SRC0, 3*span)
-        e.map_region(DST, span)
+        # Multiple preview submissions rotate the two free pool-8 slots.
+        e.map_region(DST, 2*span)
     quality, result = setup_dispatch_env(e)
 
     rng = random.Random(2026)
@@ -481,6 +482,43 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         slots = struct.unpack("<65536H", e.read(m["lut"]+0x110000, 131072))
         assert sorted(k for k in slots if k) == list(range(1216, 1920))
         assert all(slots[k] >= 1216 for k in (0x8080, 0xff00, 0x00ff))
+
+    if ml:
+        # Replay the actual M8 preview plane spacing. A malformed source
+        # must stay untouched and never reach our allocator.
+        simulate_concurrent_p8 = False
+        current_event_bits = 1
+        set_pool8_free(e, 2)
+        # All three source images share boundary pages.
+        e.map_region(0xCEA00000, 0x410000)
+        y = 0xCEDF8800
+        n = 160 * 120
+        e.write(y, b"\x52\x97" * (n//2) + b"\x40\xbc" * (n//2))
+        e.write(DESC, struct.pack("<BxHH6x4I", 1, 160, 120, 160, 160, y, y+n+64) + bytes(196))
+        e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+        assert tasks[-1] == (y, y+n+64) and frees == 1
+        # Check all rows including the last active pair and the 44-byte
+        # pitch padding, against the same independent host-side LUT model.
+        from read_m9 import eval_nv65_pair
+        mapped = struct.pack("<I", eval_nv65_pair(lut_bytes, 0xbc409752))
+        for y, pw, ph, stride, gap in [(0xCEA84800,1620,1080,1664,1810432),
+                                      (0xCEA00000,640,424,640,271360)]:
+            plane = stride*ph
+            original = b"\x52\x97"*(plane//2) + bytes(gap-plane) + b"\x40\xbc"*(plane//2)
+            e.write(y, original)
+            e.write(DESC, struct.pack("<BxHH6x4I", 1, pw, ph, stride, stride, y, y+gap) + bytes(196))
+            e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+            out_y, out_uv = tasks[-1]
+            assert out_y in (DST, DST+span) and out_uv == out_y+gap
+            assert e.read(y, len(original)) == original
+            assert e.read(out_y, plane) == (mapped[:2]*(pw//2) + bytes(stride-pw))*ph
+            assert e.read(out_uv, plane) == (mapped[2:]*(pw//2) + b"\x80"*(stride-pw))*ph
+            assert e.read(A+28,4) == words(2)
+        assert frees == 3 and pri_calls[-4:] == [(0,40),(0,0)]*2
+        # Keep subsequent main-only accounting independent.
+        frees -= 2
+        del pri_calls[-4:]
+        set_pool8_free(e, 1)
 
     # Shot 2: SRC1, event_bits=3 (DSC_7948 real-hardware flag!) -> ALSO PUBLISHED!
     # For M10, verify thumbnail + overlapping main m9_start do NOT clobber Shot 2 pairing.

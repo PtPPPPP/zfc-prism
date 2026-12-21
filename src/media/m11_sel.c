@@ -63,6 +63,11 @@ typedef uint32_t U;
 #define LV_OFF_WRITER    48u
 
 #define SET_TEXT_FN     0x1044cec2u
+#define SET_WIDE_FN     0x1044cf1eu
+/* C 1.81 wide setter copies the style into RAM. Use a different style
+   from the version numbers and only select the CJK face in that copy. */
+#define LT_STYLE 59u
+#define LT_STYLE_COPY (0xc20143a8u + LT_STYLE*16u)
 #define BIND_FN         0x1044c68au
 #define SHOW_FN         0x1044c674u
 #define UI_FILL_RECT_FN 0x1044d7eeu
@@ -336,6 +341,22 @@ static void format_display(struct m11_box *s, U lv_arena) {
     p[2] = ' ';
     U idx = 3;
     const char *nm = s->names[s->active_slot - 1u];
+    if (HALF(PTR(nm)) == 0xfeffu) {
+        uint16_t *line = (uint16_t *)(void *)p;
+        U first = (U)p[0], second = (U)p[1];
+        line[0] = first; line[1] = second; line[2] = ' ';
+        for (U k = 1; k <= 5; k++) {
+            U c = HALF(PTR(nm) + 2*k);
+            if (c < 0x4e00 || c > 0x9fff) break;
+            line[idx++] = c;
+        }
+        line[idx++] = ' '; line[idx++] = '[';
+        U ready = RD(lv_arena + LV_OFF_LUTSTATUS) == 1u;
+        line[idx++] = !s->lv_enable ? '-' : (ready ? 'L' : 'N');
+        line[idx++] = !s->lv_enable ? '-' : (ready ? 'V' : 'L');
+        line[idx++] = ']'; line[idx] = 0;
+        return;
+    }
     for (U i = 0; i < 11u && nm[i]; i++) {
         char c = nm[i];
         p[idx++] = (c >= 0x20 && c <= 0x7e) ? c : ' ';
@@ -442,6 +463,11 @@ static U next_slot(U mask, U cur, int dir) {
     return 0;
 }
 
+static void select_cjk_font(void) {
+    if (RD(LT_STYLE_COPY) == 0x02642413u)
+        *(volatile uint8_t *)(uintptr_t)LT_STYLE_COPY = 2u;
+}
+
 static void refresh_widget(struct m11_box *s) {
     if (!s->val_widget) return;
     /* Hidden text does not erase pixels. Read the runtime widget bounds
@@ -467,7 +493,10 @@ static void refresh_widget(struct m11_box *s) {
     rect[0] = (x0 & 0xffffu) | ((y0 & 0xffffu) << 16);
     rect[1] = (x1 & 0xffffu) | ((y1 & 0xffffu) << 16);
     FN3(UI_FILL_RECT_FN)(0u, PTR(rect), 0xffu);
-    FN3(SET_TEXT_FN)(PTR(s->display_text), s->val_slot, 0);
+    U wide = s->display_text[1] == 0;
+    FN3(wide ? SET_WIDE_FN : SET_TEXT_FN)(PTR(s->display_text), s->val_slot, wide ? LT_STYLE : 0u);
+    if (wide) select_cjk_font();
+    if (s->val_widget >= 0xc0000000u) WR(s->val_widget + 12u, wide ? 3u : 2u);
     FN2(BIND_FN)(s->val_widget, s->val_slot);
     FN2(SHOW_FN)(s->val_widget, 1);
     for (U p = s->val_widget, d = 0; p >= 0xc0000000u && d < 8u; d++, p = RD(p + 0x48u)) {
@@ -520,6 +549,12 @@ void m11_init(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
     if (read_exact(PTR(s->path_buf), PTR(s->names), LUTNAM_BYTES)) {
         for (U k = 0; k < MAX_SLOTS; k++) {
             s->names[k][31] = 0;
+            if (HALF(PTR(s->names[k])) == 0xfeffu) {
+                U c = HALF(PTR(s->names[k])+2u);
+                if (c >= 0x4e00 && c <= 0x9fff) continue;
+                set_default_slot_name(s->names[k], k+1u);
+                continue;
+            }
             for (U i = 0; i < 31u && s->names[k][i]; i++) {
                 char c = s->names[k][i];
                 if (c < 0x20 || c > 0x7e) s->names[k][i] = ' ';
@@ -554,6 +589,7 @@ void m11_init(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
 }
 
 void m11_register_widget(struct m11_box *s, U val_widget, U val_slot) {
+    if (s->display_text[1] == 0) select_cjk_font();
     U open_before = s->page_open ? 1u : 0u;
     s->val_widget = val_widget;
     s->val_slot = val_slot;
