@@ -14,7 +14,16 @@ WIRE_SIZE = 4096
 ADAPTIVE_BYTES = 1920 * 1024
 
 
-def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
+def install(
+    plan,
+    kernel,
+    symbols,
+    offsets=None,
+    *,
+    install_page: bool = True,
+    install_boot: bool = True,
+    clear_flag_addr: int | None = None,
+):
     arena_size = (offsets or {}).get("arena", ARENA)
     wire_offset = (offsets or {}).get("wire", WIRE_OFFSET)
     readback_offset = (offsets or {}).get("readback", READBACK_OFFSET)
@@ -58,22 +67,25 @@ def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
         plan.alloc(body, is_code=True, thumb=True, name="ml_callback")
         callback = constant("r3", worker | 1)
         m.update(ml_worker=cpu+symbols["ml_worker"], ml_state=arena+ARENA)
-    boot_entry = plan.address
-    boot_code = assemble(
-        f"""
-        push {{r4, lr}};
-        {constant('r0', arena)}
-        {constant('r1', lut)}
-        {constant('r2', lut_path)}
-        {callback}
-        {invoke(m['m9_init'])}
-        pop {{r4, pc}};
-        """,
-        boot_entry,
-    )
-    plan.alloc(boot_code, is_code=True, thumb=True, name="m9_boot")
-    plan.on_load(boot_entry)
-    m["m9_boot"] = boot_entry
+    if install_boot:
+        boot_entry = plan.address
+        boot_code = assemble(
+            f"""
+            push {{r4, lr}};
+            {constant('r0', arena)}
+            {constant('r1', lut)}
+            {constant('r2', lut_path)}
+            {callback}
+            {invoke(m['m9_init'])}
+            pop {{r4, pc}};
+            """,
+            boot_entry,
+        )
+        plan.alloc(boot_code, is_code=True, thumb=True, name="m9_boot")
+        plan.on_load(boot_entry)
+        m["m9_boot"] = boot_entry
+    elif ml:
+        m["ml_cb"] = worker | 1
 
     def hook(name, pc, expected, src):
         a = plan.address
@@ -101,11 +113,15 @@ def install(plan, kernel, symbols, offsets=None, *, install_page: bool = True):
         {invoke(0x1021639a)} {go(START + 10)}
         """,
     )
+    clear_open = ""
+    if clear_flag_addr is not None:
+        clear_open = f"{constant('r0', clear_flag_addr)} movs r3, #0; str r3, [r0];"
     hook(
         "m9_job",
         JOB,
         "mov r0,r5; bl 0x10216206; cbz r0,done; mov r4,r6; done:",
         f"""
+        {clear_open}
         mov r2,r1; mov r1,r5; {constant('r3', lut)}
         {call('m9_call')} cbz r0,notify; mov r4,r6;
     notify:

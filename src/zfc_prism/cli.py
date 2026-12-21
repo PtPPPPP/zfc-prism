@@ -388,6 +388,9 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
     if args.adaptive and args.mode != "m9":
         print("--adaptive requires --mode m9", file=sys.stderr)
         return 2
+    if (args.presets or args.slots) and args.mode != "m11":
+        print("--presets and --slots require --mode m11", file=sys.stderr)
+        return 2
     fw_path = pathlib.Path(args.firmware)
     if not fw_path.exists():
         print(f"Firmware not found: {fw_path}", file=sys.stderr)
@@ -404,17 +407,25 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
 
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     media_dir = repo_root / "src/media"
-    if args.mode in ("combo", "m9", "m10"):
+    if args.mode in ("combo", "m9", "m10", "m11"):
         m9_kernel, m9_syms = compile_thumb_kernel(
             media_dir, M9_SOURCES, "m9_call", ("m9_init", "m9_done", "m9_bind", "m9_start", "m9_export"),
-            adaptive=args.adaptive or args.mode=="m10", ml=args.mode=="m10",
+            adaptive=args.adaptive or args.mode in ("m10", "m11"), ml=args.mode in ("m10", "m11"),
         )
-    if args.mode in ("combo", "lv1"):
+    if args.mode in ("combo", "lv1", "m11"):
         lv_kernel, lv_syms = compile_thumb_kernel(
             media_dir, LV1_SOURCES, "lv_hook", ("lv_init", "lv_hook", "lv_export")
         )
+    if args.mode == "m11":
+        from .loader.m11 import M11_SOURCES, install_m11
 
-    if args.mode == "combo":
+        m11_kernel, m11_syms = compile_thumb_kernel(
+            media_dir, M11_SOURCES, "m11_init", ("m11_init", "m11_register_widget", "m11_page_open", "m11_on_key")
+        )
+
+    if args.mode == "m11":
+        features = [lambda p: install_m11(p, m9_kernel, m9_syms, lv_kernel, lv_syms, m11_kernel, m11_syms)]
+    elif args.mode == "combo":
         features = [lambda p: install_combo(p, m9_kernel, m9_syms, lv_kernel, lv_syms)]
     elif args.mode in ("m9", "m10"):
         features = [lambda p: m9.install(p, m9_kernel, m9_syms)]
@@ -438,11 +449,7 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
         "WL.PAT": {"path": str(wl_path), "bytes": len(blob), "sha256": sha256(blob)}
     }
 
-    if args.cube:
-        cube_path = pathlib.Path(args.cube)
-        if not cube_path.exists():
-            print(f".cube file not found: {cube_path}", file=sys.stderr)
-            return 2
+    if args.cube or args.presets or args.slots:
         tools_dir = str(repo_root / "tools")
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
@@ -450,10 +457,69 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
             import fit_liveview_lut
             import nv65_table
         except ImportError as exc:
-            print(f"--cube requires numpy/tools ({exc})", file=sys.stderr)
+            print(f"--cube/--presets/--slots requires numpy/tools ({exc})", file=sys.stderr)
             return 2
 
-        if args.mode in ("combo", "m9", "m10"):
+    if args.mode == "m11" and (args.presets or args.slots):
+        import tempfile
+        from .presets import (
+            BUILTIN_PRESETS,
+            generate_preset_cube_array,
+            pack_lut_cfg,
+            pack_lut_names,
+            sanitize_name,
+            write_cube,
+        )
+
+        slot_names: list[str] = []
+        with tempfile.TemporaryDirectory(prefix="m11-cubes-") as td:
+            td_path = pathlib.Path(td)
+            cube_items: list[tuple[str, pathlib.Path]] = []
+            if args.presets:
+                for idx in range(len(BUILTIN_PRESETS)):
+                    name, title, arr = generate_preset_cube_array(idx)
+                    cpath = write_cube(td_path / f"preset_{idx+1:02d}.cube", title, arr)
+                    cube_items.append((name, cpath))
+            else:
+                if len(args.slots) > 16:
+                    print("--slots supports at most 16 .cube files", file=sys.stderr)
+                    return 2
+                for idx, raw_p in enumerate(args.slots, 1):
+                    cpath = pathlib.Path(raw_p)
+                    if not cpath.exists():
+                        print(f".cube file not found: {cpath}", file=sys.stderr)
+                        return 2
+                    cube_items.append((sanitize_name(cpath.stem.upper().replace("_", " ")), cpath))
+
+            for idx, (name, cpath) in enumerate(cube_items, 1):
+                slot_names.append(name)
+                lut_name = f"LUT{idx:02d}.BIN"
+                lut_bytes = nv65_table.pack_cube(cpath)
+                lut_path = out_dir / lut_name
+                lut_path.write_bytes(lut_bytes)
+                files_meta[lut_name] = {"path": str(lut_path), "bytes": len(lut_bytes), "sha256": sha256(lut_bytes), "name": name}
+                if not args.no_lvlut:
+                    lvl_name = f"LVL{idx:02d}.BIN"
+                    lvl_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(cpath)
+                    lvl_path = out_dir / lvl_name
+                    lvl_path.write_bytes(lvl_bytes)
+                    files_meta[lvl_name] = {"path": str(lvl_path), "bytes": len(lvl_bytes), "sha256": sha256(lvl_bytes), "fit_metrics": lv_metrics}
+
+        nam_bytes = pack_lut_names(slot_names)
+        nam_path = out_dir / "LUTNAM.BIN"
+        nam_path.write_bytes(nam_bytes)
+        files_meta["LUTNAM.BIN"] = {"path": str(nam_path), "bytes": len(nam_bytes), "sha256": sha256(nam_bytes)}
+
+        cfg_bytes = pack_lut_cfg(1 if slot_names else 0, 0 if args.no_lvlut else 1)
+        cfg_path = out_dir / "LUTCFG.BIN"
+        cfg_path.write_bytes(cfg_bytes)
+        files_meta["LUTCFG.BIN"] = {"path": str(cfg_path), "bytes": len(cfg_bytes), "sha256": sha256(cfg_bytes)}
+    elif args.cube:
+        cube_path = pathlib.Path(args.cube)
+        if not cube_path.exists():
+            print(f".cube file not found: {cube_path}", file=sys.stderr)
+            return 2
+        if args.mode in ("combo", "m9", "m10", "m11"):
             lut65_bytes = nv65_table.pack_cube(cube_path)
             lut65_path = out_dir / "LUT65.BIN"
             lut65_path.write_bytes(lut65_bytes)
@@ -462,7 +528,7 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
                 "bytes": len(lut65_bytes),
                 "sha256": sha256(lut65_bytes),
             }
-        if args.mode in ("combo", "lv1") and not args.no_lvlut:
+        if args.mode in ("combo", "lv1", "m11") and not args.no_lvlut:
             lvlut_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(cube_path)
             lvlut_path = out_dir / "LVLUT.BIN"
             lvlut_path.write_bytes(lvlut_bytes)
@@ -599,11 +665,13 @@ def main(argv: list[str] | None = None) -> int:
     p_lut.add_argument("--zero-samples", help="Optional path to zero-samples JSON")
     p_lut.add_argument("--no-hash-check", action="store_true", help="Skip strict C 1.81 hash check")
     p_lut.add_argument("--out-dir", required=True, help="Output directory for WL.PAT, LUT files, and manifest.json")
-    p_lut.add_argument("--mode", choices=("combo", "m9", "m10", "lv1"), default="combo", help="Card mode (default: combo). m10 is experimental M/L parallel JPEG processing")
+    p_lut.add_argument("--mode", choices=("combo", "m9", "m10", "m11", "lv1"), default="combo", help="Card mode (default: combo). m11 adds 16-slot selector + M10 + LV1")
     p_lut.add_argument("--adaptive", action="store_true",
                        help="Offline experimental M9 chroma row cache (requires --mode m9)")
     p_lut.add_argument("--cube", help="Optional Adobe .cube file to compile into LUT65.BIN / LVLUT.BIN")
-    p_lut.add_argument("--no-lvlut", action="store_true", help="Omit LVLUT.BIN even when --cube is passed (capture LVREF.BIN cleanly)")
+    p_lut.add_argument("--presets", action="store_true", help="Pack 8 built-in film presets into LUT01..08.BIN / LVL01..08.BIN (requires --mode m11)")
+    p_lut.add_argument("--slots", nargs="+", help="Pack 1..16 custom .cube files into LUT01..nn.BIN / LVL01..nn.BIN (requires --mode m11)")
+    p_lut.add_argument("--no-lvlut", action="store_true", help="Omit LVLUT.BIN / LVLxx.BIN even when --cube/--presets/--slots is passed")
     p_lut.set_defaults(func=_cmd_build_lut_card)
 
     args = ap.parse_args(argv)

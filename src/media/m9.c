@@ -62,7 +62,7 @@ struct m9_wire {
 
 struct m9_box {
     struct audit j;
-    U armed,owner,handle,mutex,locked,logged;
+    U armed,owner,handle,mutex,locked,logged_len;
     volatile U queued;
     volatile T queued_at;
     T start;
@@ -129,6 +129,7 @@ void m9_init(struct m9_box *x,U lut_buf,U lut_path,U callback) {
 void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
 #endif
     x->lut_hash=0;
+    if(!lut_path) { x->lut_status=LUT_MISSING; return; }
     U obj[16],fd=open_file(lut_path,0,obj);
     if(fd==UNKNOWN) { x->lut_status=LUT_MISSING; return; }
     ((void(*)(U,U))0x1002c20c)(lut_buf,LUT65_BYTES+512);
@@ -538,12 +539,28 @@ static U format_log(struct m9_box *x) {
 }
 
 static int summary(struct m9_box *x,U path) {
-    U obj[16],fd=open_file(path,2,obj);
-    if(fd==UNKNOWN) return 0;
+    U obj[16],fd;
     U buf=PTR(&x->readback);
-    int ok=read_file(PTR(obj),buf,7,6) && RD(buf)==0x31303d53 && HALF(buf+4)==0x0a0d;
-    if(ok) ok=write_file(fd,PTR(x->text),format_log(x),sizeof x->text);
-    return close_file(fd) && ok;
+    /* Reopening Firmware Version after a burst must refresh the same M91
+       record. Only replace a file that still matches our previous export. */
+    if(x->logged_len) {
+        if(x->logged_len>512) return 0;
+        fd=open_file(path,0,obj);
+        if(fd==UNKNOWN) return 0;
+        int same=read_file(PTR(obj),buf,7+x->logged_len,6+x->logged_len);
+        if(!close_file(fd) || !same) return 0;
+        for(U i=0;i<x->logged_len;i++)
+            if(BYTE(buf+6+i)!=(unsigned char)x->text[512+i]) return 0;
+    }
+    fd=open_file(path,2,obj);
+    if(fd==UNKNOWN) return 0;
+    int ok=read_file(PTR(obj),buf,x->logged_len?6:7,6) && RD(buf)==0x31303d53 && HALF(buf+4)==0x0a0d;
+    U len=format_log(x);
+    if(ok) ok=write_file(fd,PTR(x->text),len,512);
+    if(!close_file(fd) || !ok) return 0;
+    for(U i=0;i<len;i++) x->text[512+i]=x->text[i];
+    x->logged_len=len;
+    return 1;
 }
 
 U m9_export(struct m9_box *x,U path,U log) {
@@ -586,10 +603,7 @@ U m9_export(struct m9_box *x,U path,U log) {
     if(x->quarantined) er|=0x800u;
     if(!BYTE(0xc180ffe4)) { er|=0x300u; goto done; }
     if(!binary(x,path)) er|=0x100u;
-    if(!x->logged) {
-        if(summary(x,log)) x->logged=1;
-        else er|=0x200u;
-    }
+    if(!summary(x,log)) er|=0x200u;
 done:
     barrier(); x->locked=0;
     return er;

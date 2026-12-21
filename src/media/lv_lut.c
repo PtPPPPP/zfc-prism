@@ -115,6 +115,10 @@ static void copy_bytes(unsigned char *dst, U src_addr, U n) {
 void lv_init(struct lv_box *x, U lut_path) {
     x->lut_hash = 0;
     x->lut_flags = 0;
+    if (!lut_path) {
+        x->lut_status = LV_MISSING;
+        return;
+    }
     U obj[16], fd = open_file(lut_path, 0, obj);
     if (fd == UNKNOWN) {
         x->lut_status = LV_MISSING;

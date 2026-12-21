@@ -17,7 +17,7 @@ TEXT_OFFSET = 14848
 LUT_OFFSET = 1024
 
 
-def install(plan, kernel, symbols, *, install_page: bool = True):
+def install(plan, kernel, symbols, *, install_page: bool = True, install_boot: bool = True):
     arena = plan.alloc(bytes(ARENA), name="lv_arena")
     lut_path = plan.alloc(b"A:\\ZFC\\LVLUT.BIN\0", name="lv_lut_path")
     ref_path = plan.alloc(b"A:\\ZFC\\LVREF.BIN\0", name="lv_ref_path")
@@ -36,20 +36,21 @@ def install(plan, kernel, symbols, *, install_page: bool = True):
         text=arena + TEXT_OFFSET,
     )
 
-    boot_entry = plan.address
-    boot_code = assemble(
-        f"""
-        push {{r4, lr}};
-        {constant('r0', arena)}
-        {constant('r1', lut_path)}
-        {invoke(m['lv_init'])}
-        pop {{r4, pc}};
-        """,
-        boot_entry,
-    )
-    plan.alloc(boot_code, is_code=True, thumb=True, name="lv_boot")
-    plan.on_load(boot_entry)
-    m["lv_boot"] = boot_entry
+    if install_boot:
+        boot_entry = plan.address
+        boot_code = assemble(
+            f"""
+            push {{r4, lr}};
+            {constant('r0', arena)}
+            {constant('r1', lut_path)}
+            {invoke(m['lv_init'])}
+            pop {{r4, pc}};
+            """,
+            boot_entry,
+        )
+        plan.alloc(boot_code, is_code=True, thumb=True, name="lv_boot")
+        plan.on_load(boot_entry)
+        m["lv_boot"] = boot_entry
 
     def go(pc):
         return constant("r12", pc | 1) + " bx r12;"

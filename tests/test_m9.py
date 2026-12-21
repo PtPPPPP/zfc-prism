@@ -561,6 +561,14 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
         assert pri_calls == [(0, 40), (0, 0)] * 4, pri_calls
     er2 = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
     assert er2 == 0x4D391803
+    log_path = r"A:\ZFC\WL.LOG"
+    latest = read_m9.parse_bin(files[r"A:\ZFC\M9.BIN"], table=lut_bytes)
+    read_m9.verify_log_line(files[log_path], latest)
+    assert files[log_path].count(b"M91 ") == 1
+    changed = files[log_path].replace(b"M91 ", b"EXT ")
+    files[log_path] = changed
+    er3 = e.call_thumb(m["m9_export"], (m["arena"], m["m9_path"], m["m9_log"]), max_insns=0).r0
+    assert er3 == 0x4D391A03 and files[log_path] == changed
 
 
 def test_missing_lut_passthrough(stock, artifact):
