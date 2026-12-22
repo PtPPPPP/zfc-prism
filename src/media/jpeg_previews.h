@@ -64,6 +64,12 @@ static void preview_bind(struct m9_box *x,U msg,U params) {
     j->submits++;
 }
 
+static void preview_record(struct m9_box *x,U index,U status) {
+    U slot=(x->n_records-1)&15u,shift=4*(slot&7u);
+    U *word=&ml_of(x)->preview_history[index][slot>>3];
+    *word=(*word&~(15u<<shift))|(status<<shift);
+}
+
 static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
     if(!enter(&x->writer)) return original(msg,0);
     struct ml *p=ml_of(x);
@@ -73,11 +79,19 @@ static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
     U queued=__atomic_exchange_n(&p->pv_msg[i],0,__ATOMIC_ACQ_REL);
     T now=lb2_now(0);
     U rc=UNSEEN;
-    if((p->preview_mask&bit) && x->lut_status==LUT_READY &&
-       !x->quarantined && x->lut_hash==p->preview_hash) {
+    /* A second queue job is distinct from a quality retry inside original().
+     * Only replay a successful size from this still, with a fresh enqueue,
+     * unchanged bank and LUT, and a bounded lifetime. */
+    U retry=!(p->preview_mask&bit);
+    if(!x->quarantined && p->preview_epoch==__atomic_load_n(&p->main_epoch,__ATOMIC_ACQUIRE) &&
+       (!retry || log[0]==PUBLISHED)) {
         p->preview_mask&=~bit;
-        if(queued!=msg || RD(msg+12)!=0x1021640b || now<p->pv_at[i] ||
-           now-p->pv_at[i]>=8000000u) rc=NOT_SYNC;
+        if(x->lut_status!=LUT_READY || x->lut_hash!=p->preview_hash) rc=LUT_CHANGED;
+        else if(queued!=msg || RD(msg+12)!=0x1021640b || now<p->pv_at[i] ||
+                now-p->pv_at[i]>=8000000u) rc=NOT_SYNC;
+        else if(retry && (p->pv_at[i]<p->preview_start ||
+                          now-p->preview_start>=8000000u)) rc=PREVIEW_EXPIRED;
+        else if(retry && log[1]!=y) rc=BANK_CHANGED;
         else if(BYTE(d)!=1 || RD(d+16)!=pitch || BYTE(0xc265d2e4)!=2 ||
                 !preview_layout(bit,y,pitch,gap)) rc=BAD_LAYOUT;
         else {
@@ -104,10 +118,13 @@ static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
             log[0]=j->status; log[1]=y; log[2]=j->rows; log[3]=j->elapsed;
             log[4]=j->submits; log[5]=j->completions; log[6]=j->codec_bytes;
             log[7]=j->ownership;
+            preview_record(x,i,retry && j->status==PUBLISHED ? REQUEUED : j->status);
             barrier(); x->writer=0;
             return result;
         }
+        for(U k=2;k<8;k++) log[k]=0;
         log[0]=rc; log[1]=y;
+        preview_record(x,i,rc);
     }
     barrier(); x->writer=0;
     return original(msg,0);

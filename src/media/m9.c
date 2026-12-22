@@ -26,7 +26,8 @@
 #define OK 0x04370080u
 
 enum { UNSEEN, PUBLISHED, POOL_LOW, UNSAFE, CLOCK_ERROR, BENCH_TIMEOUT,
-       TIMEOUT, PARAM_CHANGED, ENCODE_ERROR, NO_COMPLETION, NOT_SYNC, BAD_LAYOUT };
+       TIMEOUT, PARAM_CHANGED, ENCODE_ERROR, NO_COMPLETION, NOT_SYNC, BAD_LAYOUT,
+       LUT_CHANGED, PREVIEW_EXPIRED, REQUEUED, BANK_CHANGED };
 enum { NONE, OWNED, RETURNED, PENDING, QUARANTINE };
 enum { LUT_UNINIT, LUT_READY, LUT_MISSING, LUT_BAD_SIZE, LUT_IO_ERR, LUT_BAD_HEADER };
 
@@ -327,23 +328,29 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
 static void configure(struct m9_box *x,U msg,U p) {
     if(!x->armed || x->owner!=msg) return;
     struct audit *j=&x->j;
-    if(!j->submits) {
 #ifdef M10
-        U width=ml_of(x)->d.width,height=ml_of(x)->d.height,pitch=ml_of(x)->stride;
+    U width=ml_of(x)->d.width,height=ml_of(x)->d.height,pitch=ml_of(x)->stride;
 #else
-        U width=W,height=H,pitch=S;
+    U width=W,height=H,pitch=S;
 #endif
-        if(RD(msg+20)!=j->desc || BYTE(p+24)!=1 || HALF(p+26)!=width || HALF(p+28)!=height ||
-           RD(p+112)!=x->src_y || RD(p+116)!=x->src_y+GAP || RD(p+120)!=pitch || RD(p+124)!=pitch) {
-            x->armed=0; j->status=PARAM_CHANGED; release(x); return;
-        }
+    /* The codec may reconstruct the parameter block on a quality retry.
+     * Rebind the existing lease, never transform an already graded plane. */
+    U y=RD(p+112);
+    if(RD(msg+20)!=j->desc || BYTE(p+24)!=1 || HALF(p+26)!=width || HALF(p+28)!=height ||
+       (y!=x->src_y && (!j->submits || y!=j->base)) || RD(p+116)!=y+GAP ||
+       RD(p+120)!=pitch || RD(p+124)!=pitch) {
+        j->status=PARAM_CHANGED;
+        if(!j->submits) { x->armed=0; release(x); }
+        return;
+    }
+    if(!j->submits) {
         T t=lb2_now(13);
         j->commit_us=(U)(t-x->start);
         if(expired(x,t)) { x->armed=0; j->status=TIMEOUT; j->timeout=1; release(x); return; }
-        dsb();
-        *(U *)(uintptr_t)(p+112)=j->base;
-        *(U *)(uintptr_t)(p+116)=j->base+GAP;
     }
+    dsb();
+    *(U *)(uintptr_t)(p+112)=j->base;
+    *(U *)(uintptr_t)(p+116)=j->base+GAP;
     j->codec_valid=0; j->codec_bytes=0; j->codec_status=UNKNOWN;
     j->submits++;
 }
@@ -404,7 +411,10 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 #ifdef M10
     U bit=preview_bit(w,h);
     if(bit && op==OP && !early) return preview_call(x,msg,d,bit,lut_buf);
-    if(((w!=W || h!=H) && (w!=LW || h!=LH)) || op!=OP || early) return original(msg,early);
+    if(((w!=W || h!=H) && (w!=LW || h!=LH)) || op!=OP) return original(msg,early);
+    /* A stock/busy main must also invalidate retries from the previous still. */
+    U epoch=__atomic_add_fetch(&ml_of(x)->main_epoch,1,__ATOMIC_ACQ_REL);
+    if(early) return original(msg,early);
     U pitch=w==LW?LW:S;
 #else
     if(w!=W || h!=H || op!=OP || early) return original(msg,early);
@@ -516,6 +526,9 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 #ifdef M10
     ml->preview_mask=j->status==PUBLISHED && !x->quarantined ? 7u : 0u;
     ml->preview_hash=x->lut_hash;
+    ml->preview_start=c;
+    ml->preview_epoch=epoch;
+    for(U i=0;i<3;i++) preview_record(x,i,UNSEEN);
     for(U i=0;i<3;i++) for(U k=0;k<8;k++) ml->preview_diag[i][k]=0;
 #endif
     barrier(); x->writer=0;
@@ -615,6 +628,8 @@ U m9_export(struct m9_box *x,U path,U log) {
     for(U i=0;i<3;i++) for(U k=0;k<8;k++)
         w->reserved[194+i*8+k]=ml_of(x)->preview_diag[i][k];
     for(U i=0;i<16;i++) w->reserved[218+i]=ml_of(x)->shot_hash[i];
+    for(U i=0;i<3;i++) for(U k=0;k<2;k++)
+        w->reserved[234+2*i+k]=ml_of(x)->preview_history[i][k];
 #endif
     w->hash=checksum((const U *)w,15)^checksum((const U *)w+16,sizeof *w/4-16);
     barrier(); x->writer=0;

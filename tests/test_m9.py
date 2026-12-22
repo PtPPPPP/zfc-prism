@@ -478,6 +478,18 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     assert tasks[-1] == (DST, DST + GAP)
     assert pack(e.read(DST, pitch * h)) + pack(e.read(DST + GAP, pitch * h)) == expected0
     assert frees == 1 and e.read(A + 28, 4) == words(1 if ml else 2)
+    # Replay a quality retry on the just-finished audit state, as if the
+    # caller had restored the original Y/UV pointers before releasing it.
+    arena, msg, params = m["arena"], 0x32005000, 0x32006000
+    saved = e.read(arena, 136)
+    e.write(arena + 128, words(1, msg))
+    e.write(msg, bytes(20) + words(DESC))
+    e.write(params, bytes(24) + struct.pack("<BxHH", 1, w, h) + bytes(82)
+            + words(SRC0, SRC0 + GAP, pitch, pitch))
+    e.call_thumb(m["m9_bind"], (arena, msg, params))
+    assert e.read(params+112, 8) == words(DST, DST+GAP)
+    assert e.read(arena+64, 4) == words(2)
+    e.write(arena, saved)
     if "nv65_cached_pairs" in m:
         slots = struct.unpack("<65536H", e.read(m["lut"]+0x110000, 131072))
         assert sorted(k for k in slots if k) == list(range(1216, 1920))
@@ -515,6 +527,25 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
             assert e.read(out_uv, plane) == (mapped[2:]*(pw//2) + b"\x80"*(stride-pw))*ph
             assert e.read(A+28,4) == words(2)
         assert frees == 3 and pri_calls[-4:] == [(0,40),(0,0)]*2
+        # Fresh job for the same still, with stock input planes restored.
+        # The second codec job must never silently get the original colors.
+        e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+        assert tasks[-1][0] in (DST, DST+span) and frees == 4
+        assert e.read(tasks[-1][0],2) + e.read(tasks[-1][1],2) == mapped
+        assert e.read(y, len(original)) == original
+        assert pri_calls[-2:] == [(0,40),(0,0)]
+        frees -= 1
+        del pri_calls[-2:]
+        # Neither another bank nor a stale queue may inherit this still.
+        other = 0xCEF1FE00
+        e.write(DESC, struct.pack("<BxHH6x4I", 1, 1620, 1080, 1664, 1664,
+                                  other, other+1810432) + bytes(196))
+        e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+        assert tasks[-1] == (other,other+1810432) and frees == 3
+        t += 8_000_000
+        e.write(DESC, struct.pack("<BxHH6x4I", 1, pw, ph, stride, stride, y, y+gap) + bytes(196))
+        e.call_thumb(0x10216430, (DESC, 0xFFFFFFFF), max_insns=0)
+        assert tasks[-1] == (y, y+gap) and frees == 3
         # Keep subsequent main-only accounting independent.
         frees -= 2
         del pri_calls[-4:]
@@ -584,6 +615,9 @@ def test_multishot_eventbits3_pool_recovery_and_read_m9(stock, artifact, tmp_pat
     assert parsed["shots"][2]["status"] == 2  # POOL_LOW
 
     if ml:
+        assert parsed["shots"][0]["preview_status"] == {
+            "1620x1080": "预览重排时源地址变化", "640x424": "预览重排超时", "160x120": "布局不匹配",
+        }
         assert parsed["shots"][0]["error"] == 2 and parsed["shots"][0]["returned"] == 1
         assert [r["ml"]["pool"] for r in parsed["shots"]] == [8,16,16,8]
         assert parsed["shots"][1]["ml"]["caller_rows"] == 3712

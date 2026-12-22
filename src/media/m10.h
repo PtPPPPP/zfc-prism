@@ -27,10 +27,12 @@ struct ml {
     struct ml_diag d,log[16];
     /* Last successful still and its three separately encoded previews. */
     U preview_mask, preview_hash, preview_gap;
+    U main_epoch, preview_epoch;
     U preview_diag[3][8];
     U shot_hash[16];
     U pv_msg[3];
-    T pv_at[3];
+    T pv_at[3],preview_start;
+    U preview_history[3][2]; /* 4 bits per size per shot, same ring as log */
 };
 _Static_assert(sizeof(struct ml)<=1536,"private area");
 static struct ml *ml_of(struct m9_box *x) { return (struct ml *)(x+1); }

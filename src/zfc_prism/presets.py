@@ -156,8 +156,8 @@ def _preset_matte_film(rgb: np.ndarray) -> np.ndarray:
 
 
 PRESET_LABELS_ZH = (
-    "自然暖色", "冷暖对比", "柔和人像", "暖调正片",
-    "蓝影暖光", "鲜艳风光", "高反差黑白", "柔和淡彩",
+    "晴日暖光", "琥珀负片", "柔光人像", "深红正片",
+    "冷暖电影", "明艳风光", "硬调黑白", "轻柔淡彩",
 )
 
 BUILTIN_PRESETS: list[tuple[str, str, object]] = [

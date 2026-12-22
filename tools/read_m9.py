@@ -22,6 +22,10 @@ STATUS_NAMES = [
     "未确认DMA完成",
     "非同步入口",
     "布局不匹配",
+    "预览时 LUT 已变化或不可用",
+    "预览重排超时",
+    "重新排队后已发布",
+    "预览重排时源地址变化",
 ]
 OWNERSHIP_NAMES = ["未借", "在用", "已还", "待还", "隔离"]
 LUT_STATUS_NAMES = ["UNINIT", "READY", "MISSING", "BAD_SIZE", "IO_ERR", "BAD_HEADER"]
@@ -164,11 +168,18 @@ def parse_bin(data: bytes, table: bytes | None = None) -> dict:
     previews = {}
     if words[977] == 0x31565250:
         fields = ("status", "src_y", "rows", "elapsed_us", "submits", "completions", "codec_bytes", "ownership")
-        for i, size in enumerate(("1620x1080", "640x424", "160x120")):
+        sizes = ("1620x1080", "640x424", "160x120")
+        for i, size in enumerate(sizes):
             start = 978 + 8*i
             previews[size] = dict(zip(fields, words[start:start+8], strict=True))
         for i, shot in enumerate(shots):
             shot["lut_hash"] = words[1002+i]
+            # Older PRV1 captures have zeros in these six reserved words.
+            if any(words[1018:1024]):
+                shot["preview_status"] = {
+                    size: STATUS_NAMES[(words[1018 + 2*k + i//8] >> (4*(i%8))) & 15]
+                    for k, size in enumerate(sizes)
+                }
     return dict(
         header=hdr,
         shots=shots,
