@@ -36,6 +36,10 @@ T88_BYTES = 516
 STOCK_CHROMA33_REF = bytes([128] * 9 + list(range(124, 28, -4)) + [0, 0, 0])
 assert len(STOCK_CHROMA33_REF) == HUE_BYTES
 
+# Exact Q10 stock 3x3 CMAT slot0 (desc+0x54+0x00) verified identically across
+# 1,039 real-hardware commits in m12-r3-20261222/{LVR.12,LVR.13,LVREF.BIN}.
+STOCK_CMAT0_REF = ((1004, 13, 7), (5, 1024, -5), (2, 16, 1006))
+
 REF_STATUS_NAMES = ["UNINIT", "READY", "MISSING", "BAD_SIZE", "BAD_MAGIC", "IO_ERR"]
 REF_FIELDS = (
     "magic",
@@ -221,12 +225,59 @@ def fit_cmat_and_curves(data: np.ndarray, *, shift: int = 10, limit: int = 4095)
     }
 
 
-def _fit_chroma33(data: np.ndarray, base_chroma33: bytes) -> bytes:
-    """Scale the 33-point real-hardware chroma-gain curve by the .cube's saturation ratio vs luma."""
+def fit_cmat_direct(data: np.ndarray, *, shift: int = 10, limit: int = 4095) -> dict:
+    """Fit a pure linear 3x3 color matrix directly to a 3D .cube on a 9^3 grid (no phantom 1D curve)."""
+    g9 = np.linspace(0.0, 1.0, 9, dtype=np.float64)
+    r_g, g_g, b_g = np.meshgrid(g9, g9, g9, indexing="ij")
+    pts = np.stack([r_g, g_g, b_g], axis=-1).reshape(-1, 3)
+    target = _trilinear_cube(data, pts).astype(np.float64)
+    reg = 1e-3 * np.eye(3, dtype=np.float64)
+    m = (np.linalg.inv(pts.T @ pts + reg) @ (pts.T @ target)).T
+    scale = float(1 << shift)
+    m_q = np.clip(np.rint(m * scale), -limit, limit).astype(np.int16)
+    m_eff = m_q.astype(np.float64) / scale
+    pred = np.clip(pts @ m_eff.T, 0.0, 1.0)
+    direct_mae = float(np.mean(np.abs(target - pred)))
+    direct_rmse = float(np.sqrt(np.mean((target - pred) ** 2)))
+    return {
+        "matrix_float": m,
+        "matrix_q": m_q,
+        "shift": shift,
+        "direct_rgb_mae": round(direct_mae, 6),
+        "direct_rgb_rmse": round(direct_rmse, 6),
+    }
+
+
+def _apply_chroma33_sim(rgb: np.ndarray, chroma33: bytes, base_chroma33: bytes) -> np.ndarray:
+    """Simulate YCbCr chroma scaling by chroma33[idx] / max(base_chroma33[idx], 1) vs luma."""
+    arr = rgb.astype(np.float64)
+    y = 0.299 * arr[:, 0] + 0.587 * arr[:, 1] + 0.114 * arr[:, 2]
+    cb = -0.168736 * arr[:, 0] - 0.331264 * arr[:, 1] + 0.5 * arr[:, 2]
+    cr = 0.5 * arr[:, 0] - 0.418688 * arr[:, 1] - 0.081312 * arr[:, 2]
+    idx = np.clip(np.rint(y * 32.0).astype(int), 0, 32)
+    c_new = np.frombuffer(chroma33[:33], dtype=np.uint8).astype(np.float64)[idx]
+    c_stk = np.maximum(np.frombuffer(base_chroma33[:33], dtype=np.uint8).astype(np.float64)[idx], 1.0)
+    gain = c_new / c_stk
+    cb2, cr2 = cb * gain, cr * gain
+    r = y + 1.402 * cr2
+    g = y - 0.344136 * cb2 - 0.714136 * cr2
+    b = y + 1.772 * cb2
+    return np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0)
+
+
+def _fit_chroma33(data: np.ndarray, base_chroma33: bytes, *, pre_cmat: np.ndarray | None = None) -> bytes:
+    """Scale the 33-point real-hardware chroma-gain curve by the .cube's (residual) saturation ratio vs luma."""
     base = np.frombuffer(base_chroma33[:33], dtype=np.uint8).astype(np.float64)
     lumas = np.linspace(0.08, 0.96, 33, dtype=np.float64)
     angles = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
     gains = np.ones(33, dtype=np.float64)
+    raw_gains = np.ones(33, dtype=np.float64)
+
+    def _sat(arr: np.ndarray) -> np.ndarray:
+        cb = -0.168736 * arr[:, 0] - 0.331264 * arr[:, 1] + 0.5 * arr[:, 2]
+        cr = 0.5 * arr[:, 0] - 0.418688 * arr[:, 1] - 0.081312 * arr[:, 2]
+        return np.hypot(cb, cr)
+
     for idx, y in enumerate(lumas):
         # Test moderate chroma ring around neutral gray at luma y
         amp = float(min(0.25, y * 0.6, (1.0 - y) * 0.6))
@@ -242,21 +293,26 @@ def _fit_chroma33(data: np.ndarray, base_chroma33: bytes) -> bytes:
         )
         samples = np.clip(samples, 0.0, 1.0)
         mapped = _trilinear_cube(data, samples)
-        in_cb = -0.168736 * samples[:, 0] - 0.331264 * samples[:, 1] + 0.5 * samples[:, 2]
-        in_cr = 0.5 * samples[:, 0] - 0.418688 * samples[:, 1] - 0.081312 * samples[:, 2]
-        out_cb = -0.168736 * mapped[:, 0] - 0.331264 * mapped[:, 1] + 0.5 * mapped[:, 2]
-        out_cr = 0.5 * mapped[:, 0] - 0.418688 * mapped[:, 1] - 0.081312 * mapped[:, 2]
-        in_sat = np.hypot(in_cb, in_cr)
-        out_sat = np.hypot(out_cb, out_cr)
-        ratio = float(np.median(out_sat / np.maximum(in_sat, 1e-4)))
-        gains[idx] = np.clip(ratio, 0.0, 2.0)
+        in_sat = _sat(samples)
+        out_sat = _sat(mapped)
+        raw_gains[idx] = float(np.median(out_sat / np.maximum(in_sat, 1e-4)))
+        if pre_cmat is None:
+            ratio = raw_gains[idx]
+            gains[idx] = np.clip(ratio, 0.0, 2.0)
+        else:
+            after_m = np.clip(samples @ pre_cmat.T, 0.0, 1.0)
+            m_sat = _sat(after_m)
+            if float(np.median(m_sat)) < 1e-3:
+                gains[idx] = 0.0
+            else:
+                gains[idx] = np.clip(float(np.median(out_sat / np.maximum(m_sat, 1e-4))), 0.0, 2.0)
     # Smooth lightly across neighboring luma steps
     kernel = np.array([0.2, 0.6, 0.2], dtype=np.float64)
     padded = np.pad(gains, (1, 1), mode="edge")
     gains = np.convolve(padded, kernel, mode="valid")
     scaled = np.clip(np.rint(base * gains), 0, 255).astype(np.uint8)
     # Snap near-monochrome curves cleanly to exact zero
-    if float(np.max(gains)) < 0.03:
+    if float(np.max(raw_gains)) < 0.03:
         scaled[:] = 0
     return bytes(scaled) + b"\x00\x00\x00"
 
@@ -317,6 +373,9 @@ def fit_cube_to_lvlut(
     approx_rmse = float(np.sqrt(np.mean((target_rgb - approx_rgb) ** 2)))
 
     cmat_fit = None
+    cmat_mode = None
+    cmat_q_arr = None
+    hw_lv_rgb_mae = None
     hw_cmat_verified = False
     if version == 1:
         # Legacy v1 18-sector signed (d_hue, d_sat) pairs
@@ -359,11 +418,23 @@ def fit_cube_to_lvlut(
             if (ref_info is not None and ref_info["header"]["hue_seen"])
             else STOCK_CHROMA33_REF
         )
-        hue_bytes = _fit_chroma33(data, base_chroma)
         if ref_info is not None and ref_info.get("cmat_seen", 0) > 0:
             hw_cmat_verified = True
         cmat_fit = fit_cmat_and_curves(data, shift=cmat_shift, limit=4095)
-        m_q = cmat_fit["matrix_q"].reshape(-1).tolist()
+        if cmat_flags & 1:
+            direct_fit = fit_cmat_direct(data, shift=cmat_shift, limit=4095)
+            cmat_q_arr = direct_fit["matrix_q"]
+            m_eff = cmat_q_arr.astype(np.float64) / float(1 << cmat_shift)
+            hue_bytes = _fit_chroma33(data, base_chroma, pre_cmat=m_eff)
+            hw_pred = _apply_chroma33_sim(np.clip(grid_pts.astype(np.float64) @ m_eff.T, 0.0, 1.0), hue_bytes, base_chroma)
+            cmat_mode = "direct"
+        else:
+            cmat_q_arr = cmat_fit["matrix_q"]
+            hue_bytes = _fit_chroma33(data, base_chroma)
+            hw_pred = _apply_chroma33_sim(grid_pts.astype(np.float64), hue_bytes, base_chroma)
+            cmat_mode = "als"
+        hw_lv_rgb_mae = round(float(np.mean(np.abs(target_rgb.astype(np.float64) - hw_pred))), 6)
+        m_q = cmat_q_arr.reshape(-1).tolist()
         id_q = [1 << cmat_shift, 0, 0, 0, 1 << cmat_shift, 0, 0, 0, 1 << cmat_shift]
         id_q_12 = [min(2047, v) for v in id_q]
         t17_in = np.linspace(0.0, 1.0, 17, dtype=np.float32)
@@ -431,9 +502,11 @@ def fit_cube_to_lvlut(
         metrics.update(
             cmat_flags=cmat_flags & 0xF,
             cmat_shift=cmat_shift,
+            cmat_mode=cmat_mode,
             cmat_rgb_mae=cmat_fit["cmat_rgb_mae"],
             cmat_rgb_rmse=cmat_fit["cmat_rgb_rmse"],
-            cmat_q=cmat_fit["matrix_q"].tolist(),
+            hw_lv_rgb_mae=hw_lv_rgb_mae,
+            cmat_q=cmat_q_arr.tolist(),
             chroma33_head=list(hue_bytes[:12]),
             chroma33_mean=round(float(np.mean(list(hue_bytes[:33]))), 2),
         )

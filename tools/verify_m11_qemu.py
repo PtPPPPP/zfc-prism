@@ -93,7 +93,7 @@ def _make_presets(out: Path, count: int = 3):
         cpath = write_cube(out / f"preset_{i+1:02d}.cube", title, arr)
         names.append(PRESET_LABELS_ZH[i])
         luts.append(nv65_table.pack_cube(cpath))
-        lvl, _ = fl.fit_cube_to_lvlut(cpath, version=2, cmat_flags=0)
+        lvl, _ = fl.fit_cube_to_lvlut(cpath, version=2, cmat_flags=9)
         lvls.append(lvl)
     return names, luts, lvls
 
@@ -175,12 +175,12 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
             s.input(MENU_KEY_FN, [noise_ev])
         assert word(sel["arena"] + 16) == 1, "page_open cleared prematurely by non-exit event"
         assert word(sel["arena"] + 76) == 0x0258, f"unexpected page_id {word(sel['arena'] + 76):#x}"
-        assert display_str() == "01 自然暖色 [LV]", display_str()
+        assert display_str() == "01 晴日暖光 [LV]", display_str()
         p_s1 = check_label(s.frame(f"{label}-slot1")).read_bytes()
 
         # DOWN + release -> Slot 2
         press_key(s, KEY_DOWN, wait=0.8)
-        assert display_str() == "02 冷暖对比 [LV]", display_str()
+        assert display_str() == "02 琥珀负片 [LV]", display_str()
         assert mem(m9["lut"], LUT65_BYTES) == luts[1]
         assert er() == 0x434C2300, f"{er():#x}"
         p_s2 = check_label(s.frame(f"{label}-slot2")).read_bytes()
@@ -188,7 +188,7 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
 
         # RIGHT + release -> toggle LV OFF
         press_key(s, KEY_RIGHT, wait=0.8)
-        assert display_str() == "02 冷暖对比 [--]", display_str()
+        assert display_str() == "02 琥珀负片 [--]", display_str()
         assert word(lv["arena"]) == 2
         assert er() == 0x434C2100, f"{er():#x}"
         p_lvoff = check_label(s.frame(f"{label}-slot2-lvoff")).read_bytes()
@@ -196,25 +196,25 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
 
         # OK_CENTER (0x25B) + release -> toggle LV ON
         press_key(s, KEY_OK_CENTER, wait=0.5)
-        assert display_str() == "02 冷暖对比 [LV]", display_str()
+        assert display_str() == "02 琥珀负片 [LV]", display_str()
         assert word(lv["arena"]) == 1
         assert er() == 0x434C2300, f"{er():#x}"
 
         # DIAL_DOWN (0x26E) -> Slot 3, DIAL_UP (0x26D) -> Slot 2
         press_key(s, DIAL_DOWN, wait=0.5)
-        assert display_str() == "03 柔和人像 [LV]", display_str()
+        assert display_str() == "03 柔光人像 [LV]", display_str()
         press_key(s, DIAL_UP, wait=0.5)
-        assert display_str() == "02 冷暖对比 [LV]", display_str()
+        assert display_str() == "02 琥珀负片 [LV]", display_str()
 
         # UP -> Slot 1, UP -> Slot 0 (OFF), DOWN -> Slot 1
         press_key(s, KEY_UP, wait=0.5)
-        assert display_str() == "01 自然暖色 [LV]", display_str()
+        assert display_str() == "01 晴日暖光 [LV]", display_str()
         press_key(s, KEY_UP, wait=0.5)
         assert display_str() == "00 OFF (STOCK)", display_str()
         assert word(m9["arena"] + 176) == 2 and word(lv["arena"]) == 2
         assert er() == 0x434C0000, f"{er():#x}"
         press_key(s, KEY_DOWN, wait=0.5)
-        assert display_str() == "01 自然暖色 [LV]", display_str()
+        assert display_str() == "01 晴日暖光 [LV]", display_str()
         assert er() == 0x434C1300, f"{er():#x}"
         assert mem(m9["lut"], LUT65_BYTES) == luts[0]
 
@@ -225,6 +225,12 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
                 check_label(s.frame(f"{label}-preset{current}"))
             press_key(s, KEY_UP, wait=0.4)
             assert mem(m9["lut"], LUT65_BYTES) == luts[6]
+        if lang == "en":
+            # Exercise the 8117 candidate table in both main and preview jobs.
+            for _ in range(4):
+                press_key(s, KEY_DOWN, wait=0.4)
+            slot = 5
+            assert mem(m9["lut"], LUT65_BYTES) == luts[4]
         # LEFT -> exits Firmware Version page cleanly and clears page_open
         press_key(s, KEY_LEFT, wait=0.8)
         assert word(sel["arena"] + 16) == 0
@@ -242,7 +248,7 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         hl_params, lut_payload, aux_buf, cmat_obj = lv_raw, lv_raw + 0x1000, lv_raw + 0x9000, lv_raw + 0xD800
         put(hl_params, bytes(0xE800))
         stock_cmat = bytearray(176)
-        struct.pack_into("<9h", stock_cmat, 0x00, 1024, 0, 0, 0, 1024, 0, 0, 0, 1024)
+        struct.pack_into("<9h", stock_cmat, 0x00, 1004, 13, 7, 5, 1024, -5, 2, 16, 1006)
         put(cmat_obj + 0x2B8, bytes(stock_cmat))
         stock_gamma = bytes((i * 19 + 5) & 0xFF for i in range(412))
         put(lut_payload + 0x0798, stock_gamma)
@@ -361,7 +367,13 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
                 assert not res["observation_limit_reached"]
                 assert bound
             encode()
-            if idx == 1 and lang in ("zh_hans", "en"):
+            if idx == 1 and slot == 5:
+                src_pair = mem(src, 2) + mem(src+GAP, 2)
+                expected_main = struct.pack("<I", read_m9.eval_nv65_pair(luts[4], int.from_bytes(src_pair, "little")))
+                assert expected_main != src_pair
+                for yout, cout in bound:
+                    assert mem(yout, 2) + mem(cout, 2) == expected_main
+            if idx == 1:
                 # Replay the measured pitches, gaps and both preview banks.
                 # Test actual bytes at the codec boundary, including the last
                 # active pair. The QEMU codec completion itself is simulated.
@@ -382,6 +394,12 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
                     put(desc, buf + bytes(224 - len(buf)))
                     put(raw, bytes(12) + words(0x1021640B, 0x42181801, desc, 0))
                     encode()
+                    if slot == 5:
+                        # Fresh queue job with the same stock planes. Check
+                        # both codec submissions against one LUT application.
+                        first = bound.copy()
+                        encode()
+                        bound.extend(first)
                     expected = struct.pack("<I", read_m9.eval_nv65_pair(luts[slot-1], 0xBC409752))
                     assert expected != bytes([82,151,64,188])
                     if slot == 7:
@@ -404,7 +422,7 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         s.input(cfg.pool_free, [raw])
         after = pool_counts()
         assert after == before, (before, after)
-        assert pri_calls == [(0, 40), (0, 0)] * (2 + len(preview_checks)), pri_calls
+        assert pri_calls == [(0, 40), (0, 0)] * (2 + len(preview_checks) * (2 if slot == 5 else 1)), pri_calls
 
         # Re-open Firmware Version page to export M9.BIN + LVREF.BIN + WL.LOG + M11K.BIN
         press_key(s, KEY_RIGHT, wait=1.0)
@@ -450,10 +468,14 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         rec = parsed["previews"][f"{pw}x{ph}"]
         assert rec["status"] == 1 and rec["ownership"] == 2 and rec["rows"] == ph, rec
         assert rec["submits"] == rec["completions"] > 0
+        assert parsed["shots"][-1]["preview_status"][f"{pw}x{ph}"] == (
+            "重新排队后已发布" if slot == 5 else "已发布"
+        )
     ref_info = fl.inspect_ref(ref_bin)
     assert ref_info["header"]["version"] == 2
     assert ref_info["header"]["ref_captured"] == 15
     assert ref_info["cmat_seen"] >= 1
+    assert ref_info["cmat_applied"] >= 1
     assert "0x54" in ref_info["desc_seen_offsets"]
 
     dev = (s.out / "devices.log").read_text(errors="replace")
@@ -470,6 +492,7 @@ def run_interactive_scenario(out: Path, blob: bytes, plan, lang_spec, names, lut
         sample_mismatches=0,
         lv_ref_captured=ref_info["header"]["ref_captured"],
         lv_cmat_seen=ref_info["cmat_seen"],
+        lv_cmat_applied=ref_info["cmat_applied"],
         wl_log=log_info["line"],
         pri_calls=pri_calls,
         m11k_events=klog["total_events"],

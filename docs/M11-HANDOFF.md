@@ -1,41 +1,38 @@
-# Nikon Z fc C 1.81 · 新会话从这里接手（2026-12-21，M11 选择器 + M12 取景与 JPEG 回放）
+# Nikon Z fc C 1.81 · 新会话从这里接手（2026-12-22，M11 选择器 + M12 真机标定 CMAT=9）
 
 请直接在 `/home/ptp/Projects/ZFC/zfc-prism-main` 继续，按上级 `AGENTS.md` §7 执行。开局只读这份交接。
-**先查 DSC_8117 主图和预览的颜色差异，再优化 8 档中文名。** 用户认可这版整体效果，希望节省额度，优先推进可见改进。无需重复已完成的验收。
+M12 标定细节见 [M12-HANDOFF.md](M12-HANDOFF.md)。8117 排查见 [008](troubleshooting/008-8117-preview-retry.md)。八档中文名见 [007](troubleshooting/007-lut-names.md)。
 
-## 已上机的基线
+## 当前装卡版（2026-12-22 `m12-cmat9`，待真机复测）
 
-- 仓库 `PtPPPPP/zfc-prism` 的 `main`。用 `git log -1 -- docs/M11-HANDOFF.md` 查本次交接提交。工作区另有同级 `../zfc-qemu`。
-- 当前包在 `outputs/phase4/m11/previews-20261221/cli/`，同级上层 `verified.json` 记录三层门禁和装卡结果。勿用更早的 `m11/cli/` 覆盖。
-- `WL.PAT` 为 2,085,912 B，SHA-256 为 `4cbf26bccfa0cb84842f55d43ec0e5700cfe28c7c78b9c9c4188951b905eb1a0`。静态、Unicorn、4 个 QEMU 场景通过。19 文件装卡校验后已实拍。
-- 机身「设定菜单 → 固件版本」看 LT 行。▲/▼ 或拨盘换档，00 原厂，▶/OK 切换取景预览，◀ 退出。拍照 LUT 与取景开关独立。随卡保存的档位会变化，不要覆盖用户配置。
-- M11 v2 的换档已实机通过，v2.1 按行高动态清底。中文用原厂宽字符控件，简中 8 名已离线目视。用户未逐项确认镜头行、全部字形或取景色准。
-- M12 使用 LVL2，保持 `cmat_flags=0`。后续需要标定再看 `docs/M12-HANDOFF.md`，不能从成片推断实时取景效果。
+- `outputs/phase4/m11/m12-cmat9/cli/`：`WL.PAT` 为 `2,086,312` B，SHA-256 `8dd65f7bae751387c88305299414fd348bc85086361a2570c6e58b84cfedd1ce`（与 `M11.wlcp` 一致）。
+- 8 份 `LVL01..08.BIN` 已用真机 `LVR2` `LVREF.BIN`（1,039 commits，Q10 `slot0_0x00`）标定为 `cmat_flags=9`（`PureM + residual chroma33`、`mode=direct`、`cmat_verified=True`）。
+- `/usr/bin/python3 tools/fast_gate.py m11` ✅ L1/L2/L3 全绿（4 QEMU 场景，`lv_cmat_applied=1`、`copy_reject=0`、`unmodeled=0`）。目视 `m11-en-slot2.png` 与 `m11-en-slot2-lvoff.png` 清晰无残影。
+- 卡 `5AD1-6B03` 已更新 18 文件（`WL.PAT`、`LUT01–08.BIN`、`LVL01–08.BIN`、`LUTNAM.BIN`），**保留用户 `LUTCFG.BIN`（槽位 06、LV 开启）**，19 文件核验通过，`DCIM` `804 → 804`，已卸载。记录见 `outputs/phase4/m11/m12-cmat9/verified.json`。
+- 卡内旧包与日志隔离为 `WL.14P`、`WL.14L`、`M9.14`、`LVR.14`、`M11K.14`、`LV01..08.14`；旧 `WL.PAT` / `LVL` 备份在 `m12-cmat9/before/`。
+- 机身「设定菜单 → 固件版本」看 LT 行。▲/▼ 或拨盘换档，00 原厂，▶/OK 切换取景预览，◀ 退出。拍照 LUT 与取景开关独立。
 
-## 刚看过的实拍，原件仅在本机
+## 实拍归档（原件仅在本机）
 
-目录 `outputs/phase4/camera-baseline/m12-r2-20261221/`。大写 `.JPG` 是原片，小写 `.jpg` 是抽出的 640 预览。附逐张 JSON、卡上 LUT、M9、M11K、WL.LOG 和 LVREF。旧片在同级 `m12-r1-20261221/`。
+最新归档：`outputs/phase4/camera-baseline/m12-r3-20261222/`（8 文件 + `summary.json`）：
+- `DSC_8118.JPG`（06:41）：三张预览直接对主图 YCbCr MAE 为 `160×120: 1.655`、`640×424: 0.446`、`1620×1080: 0.192`，**主图与三尺寸预览一致**。
+- `M9.BIN` 为空（`total_m=0`），因固件版本页在 06:40 打开（`M11K` 仅 1 条 `PAGE_OPEN`），早于 06:41 拍摄。
+- `LUTCFG.BIN`：`active_slot=6`、`lv_enable=1`。
+- `LVR.12` / `LVR.13` / `LVREF.BIN` 合计 1,039 commits，`slot0_0x00` 均恒为 `[[1004,13,7],[5,1024,-5],[2,16,1006]]`（Q10）。
 
-| 原片 | 已核实的结果 |
-| --- | --- |
-| 8114 旧版 | 07 主图黑白，三张预览仍彩色。已在预览编码前使用同一 LUT，保留原厂源缓冲。 |
-| 8115 新版 | 07，5568×3712 主图和 160×120、640×424、1620×1080 预览逐像素检查，全部 R=G=B。 |
-| 8116 新版 | 06，256 组 Y/Y/Cb/Cr 对比编码前样本，原始与调色后的平均绝对误差分别为 8.36 和 0.25。 |
-| 8117 新版 | 三张预览都比主图偏暖。主图缩至 1620×1080 对大预览的 RGB 各通道平均绝对误差为 17.61、8.15、7.51，8116 为 1.14、0.91、1.40。原因待查。 |
+历史归档：`m12-r2-20261221/`（`8115` 黑白全中性、`8116` 三尺寸一致、`8117` 预览偏暖需复测）。
 
-`WL.LOG` 与 `M9.BIN` 一致，只有两次发布，逐拍散列分别匹配 07 和 06。PRV1 三尺寸提交与完成计数相等，缓冲均已归还。卡上最后配置 05、LV 开启，**没有第 3 拍日志，不能据此断言 8117 用了 05 或哪一路回退**。
+## 下一步真机复测
 
-## 下一步按顺序做
-
-1. 直接用本地 8117 和 8116 对照。查 `src/media/m9.c` 的 `preview_mask/preview_hash`、`src/media/jpeg_previews.h` 的提交与重试。检查切档、异常回退或重复编码能否让主图和预览使用不同处理。先验证猜想，再改代码。
-2. 若现有证据不能区分原因，下一轮只需同一固定场景、曝光和白平衡下拍 00 和 05。拍完重进固件版本页导出日志，再关机取卡。用 `tools/read_m9.py` 核对逐拍记录，`tools/check_jpeg_previews.py --expect-bw` 仅用于黑白原片。
-3. 用户觉得当前中文名一般。按实际色彩给短名，突出 02 与 05、01 与 04 的区别，保留明显的“黑白”。候选依次为「暖阳、青影琥珀、柔光人像、浓暖正片、青橙电影、浓彩风光、硬调黑白、雾感淡彩」，尚未采用。只改 `src/zfc_prism/presets.py` 的显示名及相关期望，保留编号、LUT 曲线和旧卡兼容。每名最多 5 个汉字，目视检查缺字和重影。
-4. 新卡点记录到 `docs/troubleshooting/`。已有 006 回放和 007 中文名称。区别实拍、模拟与推测，保持记录简短。
+1. 装镜头开机，对比 `01 晴日暖光`、`05 冷暖电影`、`06 明艳风光`、`07 硬调黑白`、`08 轻柔淡彩` 的实时取景色彩与饱和度是否贴近成片（确认 `cmat_flags=9` 效果）。
+2. 固定机位、曝光和白平衡，拍 `00` 与 `05`（或 `06`）。
+3. **拍完后务必再进一次「设定菜单 → 固件版本」再关机**，确保 `M9.BIN`（逐拍 `preview_status`）与 `LVREF.BIN`（确认 `cmat_applied > 0`）落盘到卡。
+4. 插回电脑后运行 `tools/read_m9.py`、`tools/check_jpeg_previews.py --compare-luts`、`tools/fit_liveview_lut.py --inspect`。
 
 ## 执行边界
 
-- 本地分析、改代码直接做。无需全量 pytest、审核 ZIP、重复反汇编或无改动重跑门禁。迭代按需用 `/usr/bin/python3 tools/fast_gate.py m11 --skip-qemu`，同一验证问题两次失败按 §5 停下说明。
-- 仅用户要求部署时，最终包先通过 `/usr/bin/python3 tools/fast_gate.py m11`，目视最新 `m11-en-slot2.png` 和 `m11-en-slot2-lvoff.png`。只认 UUID `5AD1-6B03`，核对挂载源，先隔离旧包和日志，再核对 sha256sum、cmp 并安全卸载。
+- 本地分析、改代码直接做。迭代用 `/usr/bin/python3 tools/fast_gate.py m11 --skip-qemu`，同一验证问题两次失败按 §5 停下说明。
+- 仅用户要求部署时写卡：只认 UUID `5AD1-6B03`，先隔离旧包和日志，保留用户 `LUTCFG.BIN`，核对 `sha256sum`/`cmp` 并安全卸载。
 - 绝不碰 `/dev/sdb1`、常驻 `EG198581.BIN` 或写擦 NOR。照片、输出、固件、二进制和原始字库不入 Git。
 
 ## 已核实 C 1.81 UI 地址（勿重复反汇编）

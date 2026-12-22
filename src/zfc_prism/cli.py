@@ -472,6 +472,15 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
             write_cube,
         )
 
+        def _resolve_cmat_flags(lv_ver: int, lv_ref_p: pathlib.Path | None) -> int:
+            if args.cmat_flags is not None:
+                return int(args.cmat_flags)
+            if lv_ver == 2 and lv_ref_p is not None:
+                ref_info = fit_liveview_lut.inspect_ref(lv_ref_p.read_bytes())
+                if ref_info.get("cmat_seen", 0) > 0:
+                    return 9
+            return 0
+
         slot_names: list[str] = []
         with tempfile.TemporaryDirectory(prefix="m11-cubes-") as td:
             td_path = pathlib.Path(td)
@@ -503,10 +512,11 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
                     lvl_name = f"LVL{idx:02d}.BIN"
                     lv_ver = int(args.lv_version) if args.lv_version is not None else 2
                     lv_ref_p = pathlib.Path(args.lv_ref) if args.lv_ref else None
+                    eff_cmat_flags = _resolve_cmat_flags(lv_ver, lv_ref_p)
                     lvl_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(
                         cpath,
                         version=lv_ver,
-                        cmat_flags=int(args.cmat_flags),
+                        cmat_flags=eff_cmat_flags,
                         ref_path=lv_ref_p,
                     )
                     lvl_path = out_dir / lvl_name
@@ -539,10 +549,16 @@ def _cmd_build_lut_card(args: argparse.Namespace) -> int:
         if args.mode in ("combo", "lv1", "m11") and not args.no_lvlut:
             lv_ver = int(args.lv_version) if args.lv_version is not None else (2 if args.mode == "m11" else 1)
             lv_ref_p = pathlib.Path(args.lv_ref) if args.lv_ref else None
+            if args.cmat_flags is not None:
+                eff_cmat_flags = int(args.cmat_flags)
+            elif lv_ver == 2 and lv_ref_p is not None and fit_liveview_lut.inspect_ref(lv_ref_p.read_bytes()).get("cmat_seen", 0) > 0:
+                eff_cmat_flags = 9
+            else:
+                eff_cmat_flags = 0
             lvlut_bytes, lv_metrics = fit_liveview_lut.fit_cube_to_lvlut(
                 cube_path,
                 version=lv_ver,
-                cmat_flags=int(args.cmat_flags),
+                cmat_flags=eff_cmat_flags,
                 ref_path=lv_ref_p,
             )
             lvlut_path = out_dir / "LVLUT.BIN"
@@ -689,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
     p_lut.add_argument("--no-lvlut", action="store_true", help="Omit LVLUT.BIN / LVLxx.BIN even when --cube/--presets/--slots is passed")
     p_lut.add_argument("--lv-version", type=int, choices=(1, 2), default=None, help="LVLUT format version (default: 2 for m11, 1 otherwise)")
     p_lut.add_argument("--lv-ref", help="Optional verified camera LVREF.BIN (LVR1/LVR2) to calibrate chroma33/CMAT")
-    p_lut.add_argument("--cmat-flags", type=int, default=0, help="LVL2 CMAT bitmask (0=safe off, 1=slot0, 8=compose)")
+    p_lut.add_argument("--cmat-flags", type=int, default=None, help="LVL2 CMAT bitmask (default: 9 when --lv-ref confirms cmat_seen>0, else 0; 1=slot0, 8=compose)")
     p_lut.set_defaults(func=_cmd_build_lut_card)
 
     args = ap.parse_args(argv)

@@ -346,6 +346,45 @@ def test_fit_liveview_lut_v2_cmat_and_chroma33(tmp_path):
     assert v_blob[4600 + 33 : 4600 + 36] == b"\x00\x00\x00"
 
 
+def test_fit_liveview_lut_v2_cmat_direct_and_residual_chroma33(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import fit_liveview_lut as fl
+    from zfc_prism.presets import generate_preset_cube_array, write_cube
+
+    def build(idx: int, cmat_flags: int):
+        name, title, arr = generate_preset_cube_array(idx, size=17)
+        cpath = write_cube(tmp_path / f"p{idx}_{cmat_flags}.cube", title, arr)
+        return fl.fit_cube_to_lvlut(cpath, version=2, cmat_flags=cmat_flags)
+
+    # 01 WARM33: direct 3x3 CMAT halves hardware LiveView MAE vs chroma33-only
+    _, warm_c33 = build(0, 0)
+    _, warm_m = build(0, 9)
+    assert warm_m["cmat_mode"] == "direct"
+    assert warm_m["hw_lv_rgb_mae"] < 0.015
+    assert warm_m["hw_lv_rgb_mae"] < warm_c33["hw_lv_rgb_mae"] * 0.5
+    assert sum(warm_m["cmat_q"][0]) > sum(warm_m["cmat_q"][2])
+
+    # 06 VELVIA: residual chroma33 avoids double-saturation vs cmat_flags=0
+    _, vel_c33 = build(5, 0)
+    _, vel_m = build(5, 9)
+    assert vel_c33["chroma33_mean"] > 120.0
+    assert 85.0 <= vel_m["chroma33_mean"] <= 112.0
+    assert vel_m["hw_lv_rgb_mae"] < 0.032
+
+    # 08 MATTE FILM: direct CMAT + residual chroma33 preserves accurate matte contrast
+    _, mat_m = build(7, 9)
+    assert mat_m["hw_lv_rgb_mae"] < 0.025
+    assert 80.0 <= mat_m["chroma33_mean"] <= 105.0
+
+    # 07 TRI-X BW: zeroed chroma33 and equal luma rows in CMAT
+    bw_blob, bw_m = build(6, 9)
+    assert bw_blob[4600:4636] == bytes(36)
+    r0, r1, r2 = bw_m["cmat_q"]
+    assert max(r0) - min(r0) > 200
+    for j in range(3):
+        assert max(abs(r0[j] - r1[j]), abs(r0[j] - r2[j])) <= 2
+
+
 @pytest.mark.parametrize("bank", [0, 1])
 def test_lv_v2_cmat_compose_and_tone17_isp_mmio(stock, artifact, tmp_path, bank):
     """Verify LVR2 capture, direct 3x3 CMAT + TONE17 redirect, and composed CMAT matrix multiply."""

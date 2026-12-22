@@ -1,42 +1,33 @@
-# M12 交接文档（2026-12-21 · LV2 3×3 CMAT + TONE17 + 真机校准 chroma33 已过离线 3 层门禁）
+# M12 交接文档（2026-12-22 · 真机 LVR2 标定 `cmat_flags=9` 已过 3 层门禁并装卡）
 
-> **执行纪律**：开局**只读本文件**；本地改代码、跑 `tools/fast_gate.py`、跑 Unicorn/QEMU 全部预授权。**唯一硬件红线**：禁止写/擦 NOR（`0x10000000..0x1001FFFF`），禁止重刷 `EG198581.BIN`。
+> **执行纪律**：开局只读本文件或 `M11-HANDOFF.md`；本地改代码、跑 `tools/fast_gate.py`、跑 Unicorn/QEMU 全部预授权。**唯一硬件红线**：禁止写/擦 NOR（`0x10000000..0x1001FFFF`），禁止重刷 `EG198581.BIN`。
 
-## 1. 真机 `LVREF.BIN` 关键发现（`m11-v1-r1` / `m11-v2-r1`，459 commits）
-- `gamma_slots_seen == 0`、`tone_slots_seen == 0`、**`hue_seen == 1`**（`applied_frames=67`）。
-- `desc+0xA8`（`0x20381F90`，36 B）真机原厂实值为：`[128]*9 + [124,120,116,...,32] + [0,0,0]` —— 实为 **33 点 `u8` 饱和度增益/高光滚降曲线**（`128 = 1.0×`，后 3 B 为填充），与 `0x101E6D20` 反汇编一致，不是 18 扇区 `(dh, ds)`。
-- **M11 v2.1 现状**：测试卡 `5AD1-6B03` 仍运行 M11 v2.1（`37198a8a...`）；**M12 尚未写卡，也未推 GitHub**。
+## 1. 真机 `LVR2` `LVREF.BIN` 标定结论（`m12-r3-20261222`，1,039 commits）
+- `LVR.12`（315 commits）、`LVR.13`（645 commits）、`LVREF.BIN`（79 commits）合计 **1,039** 次提交，`desc_seen_offsets` 均含 `0x54`、`0xa8`；`gamma_slots_seen == 0`、`tone_slots_seen == 0`、`tone17_seen == 0`、`hue_seen == 1`、`cmat_seen == commits`。
+- `desc+0xA8`（`0x20381F90`，36 B）仍为 33 点 `u8` 饱和度曲线：`[128]*9 + [124,120,...,32] + [0,0,0]`。
+- `desc+0x54+0x00`（`slot0_0x00`）在三份记录中**逐字节一致**，确认为 **Q10 定点 3×3 矩阵**：`[[1004, 13, 7], [5, 1024, -5], [2, 16, 1006]]`（每行和均为 `1024`）。
+- `slot1_0x14` 与 `slot2_0x88` 为色差/旋转矩阵，当前仅启用 `slot0` 合成（`cmat_flags = 1 | 8 = 9`）。
 
-## 2. M12 (`LV2`) 架构与已验证地址
-- **兼容设计**：`LVLUT_BYTES=5120`、`LVREF_BYTES=4096` 不变；`lv_box` 前 13 字（`lut_status=0`、`writer=48`）不变，`m11_sel.c` 零改动；`lv_init()` 同时接受 `LVL1` 与 `LVL2`；`fit_liveview_lut.inspect_ref()` 同时支持 `LVR1` 与 `LVR2`。
-- **`lv_box` 新布局**：`lut=2048`、`ref_wire=7680`、`readback=11776`、`text=15872`、`sizeof=16384`（见 `src/media/lv_lut.c` / `src/zfc_prism/loader/lv_lut.py`）。
-- **新增已核实硬件矩阵/曲线槽**（`0x100A9580` / `0x100C9092` / `0x100C9E3A`）：
-  - `desc+0x54`（176 B）：3 组有符号 3×3 矩阵（`+0x00` 13-bit → `0x20380B00`、`+0x14` 12-bit → `0x20380B64`、`+0x88` 13-bit → `0x20380B94`）；`cmat_flags` 支持直写（bits 0..2）与定点合成 `M_out = (M_lut * M_stock) >> cmat_shift`（bit 3）。
-  - `desc+0xC0`（2×68 B = 17 字 → `0x20381F00`/`0x20381F48`）与 `desc+0x88`（516 B → `0x203842C0`）。
-  - `LVR2` 自动扫描 `mipu_desc[0x00..0xCC]` 活跃位图（`desc_seen_offsets`）并只读捕获 `stock_cmat` / `stock_tone17` / `stock_t88`。
+## 2. 为什么将 `ALS + full chroma33` 升级为 `PureM + residual chroma33`
+- 硬件实际实时取景链路只有 `CMAT` + `chroma33`（无 1D gamma/tone 槽激活）；旧 ALS 拟合把部分对比度吸收进了不存在的 1D 曲线，再叠加全量 `chroma33` 会导致重复增饱和或色偏（如 `VELVIA` `chroma33=125.73`、`WARM33` 仿真 MAE `0.0363`）。
+- 新策略（`tools/fit_liveview_lut.py`：`fit_cmat_direct` + `_fit_chroma33(..., pre_cmat=m_eff)`）：在 `cmat_flags & 1` 时直接拟合纯线性 3×3 `PureM`（无虚拟 1D 曲线），再对 `M_eff` 后的残余饱和度拟合 `chroma33`，彻底消除双重饱和并大幅降低色偏。
+- `src/zfc_prism/cli.py`：`--cmat-flags` 默认改为 `None`，当 `--lv-version 2` 且 `--lv-ref` 验证 `cmat_seen > 0` 时自动启用 `9`。
 
-## 3. 8 预设实时取景拟合精度（1D 曲线 vs M12 3×3 CMAT）
-| 槽位 | 预设名 | 原色 MAE | 1D MAE | **M12 CMAT MAE** | `chroma33` 均值 (原厂 95.3) |
+## 3. 8 预设硬件仿真精度（`LVL2` `cmat_flags=9` vs `cmat_flags=0`）
+| 槽位 | 预设名 | 原色 MAE | `cmat_flags=0` MAE | **`cmat_flags=9` `hw_lv_mae`** | `chroma33` 均值 (旧→新) |
 |---|---|---:|---:|---:|---:|
-| 01 | `WARM33` | 0.0438 | 0.0199 | **0.0022** | 91.58 |
-| 02 | `CLASSIC NEG` | 0.0389 | 0.0270 | **0.0060** | 88.82 |
-| 03 | `PORTRA 400` | 0.0248 | 0.0170 | **0.0019** | 83.79 |
-| 04 | `KODACHROME` | 0.0503 | 0.0073 | **0.0039** | 103.39 |
-| 05 | `TEAL ORANGE` | 0.0481 | 0.0238 | **0.0089** | 110.85 |
-| 06 | `VELVIA` | 0.0809 | 0.0480 | **0.0126** | 125.73 |
-| 07 | `TRI-X BW` | 0.2278 | 0.2470 | **0.0012** | **0.00** |
-| 08 | `MATTE FILM` | 0.0631 | 0.0423 | **0.0039** | 66.30 |
+| 01 | `晴日暖光` (`WARM33`) | 0.0438 | 0.0404 | **0.0103** | 91.58 → **94.21** |
+| 02 | `琥珀负片` (`CLASSIC NEG`) | 0.0389 | 0.0385 | **0.0326** | 88.82 → **92.94** |
+| 03 | `柔光人像` (`PORTRA 400`) | 0.0248 | 0.0220 | **0.0197** | 83.79 → **90.85** |
+| 04 | `深红正片` (`KODACHROME`) | 0.0503 | 0.0400 | **0.0345** | 103.39 → **91.52** |
+| 05 | `冷暖电影` (`TEAL ORANGE`) | 0.0481 | 0.0312 | **0.0272** | 110.85 → **98.39** |
+| 06 | `明艳风光` (`VELVIA`) | 0.0809 | 0.0279 | **0.0281** | 125.73 → **100.45** |
+| 07 | `硬调黑白` (`TRI-X BW`) | 0.2278 | 0.0494 | **0.0454** | 0.00 → **0.00** |
+| 08 | `轻柔淡彩` (`MATTE FILM`) | 0.0631 | 0.0204 | **0.0193** | 66.30 → **91.27** |
 
-## 4. 离线验证结果（真机待测）
-- **M11+M12 (`WL.PAT`)**：`outputs/phase4/m11/M11.wlcp` = `cli/WL.PAT`（`cmp` 一致），**`2,083,944` B**，SHA-256 `6404ec7a5254958cc3dc78b5e23eb7d34c14b797c69d8e36e9fb375a46b53751`。
-- **Combo+M12**：`1,206,708` B，SHA-256 `87d11b784b4d614205d16652acef42a2ac3ff07287d548b68164321491ddb1d0`。
-- **`fast_gate.py m11`**：✅ L1/L2/L3 全绿（4 场景 `ER=0x434c1302`/`0x434c0000`、`lv_ref_captured=15`、`lv_cmat_seen=1`、`desc_seen_offsets` 含 `0x54`、`m11k_events=26`、`copy_reject=0`、`unmodeled=0`）。
-- **`fast_gate.py combo --skip-qemu`**：✅ L1/L2 全绿；Unicorn `test_lv_v2_cmat_compose_and_tone17_isp_mmio[0/1]` 实证 `M_lut * M_stock >> 10` 与 `TONE17` 精确落盘 ISP 寄存器且 `lv_hook` 零污染原厂缓冲。
-- CLI 新增：`--lv-version {1,2}`（`m11` 默认 `2`，且 `cmat_flags=0` 保守关闭待真机标定）、`--lv-ref <LVREF.BIN>`、`--cmat-flags <mask>`。
-
-## 5. 后续取景标定（当前交接以 M11-HANDOFF.md 为准）
-1. 已部署含 JPEG 预览修复的 LVL2 版，保留 `cmat_flags=0`。新实拍归档在 `outputs/phase4/camera-baseline/m12-r2-20261221/`。取景效果待单独验证。
-2. 进固件版本页导回 `LVR2` 版 `LVREF.BIN`，执行：
-   `python3 tools/fit_liveview_lut.py --inspect outputs/.../LVREF.BIN`
-   确认 `desc_seen_offsets`、`stock_cmat_matrices` 的真实定点缩放（Q8/Q9/Q10/Q11）与 `stock_tone17_u32`。
-3. 确认缩放后，用 `--lv-ref LVREF.BIN --cmat-flags <1|2|4|8>` 重建 `LVL01..08.BIN`，启用真机 3×3 `CMAT` 合成预览，实现 **所见即所得**。
+## 4. 离线验证与装卡状态（待真机复测取景色彩与 `cmat_applied`）
+- **门禁**：`/usr/bin/python3 tools/fast_gate.py m11` ✅ L1/L2/L3 全绿（4 QEMU 场景：`m11-en` / `m11-zh_hans` / `m11-zh_hant` 均 `lv_ref_captured=15`、`lv_cmat_seen=1`、**`lv_cmat_applied=1`**、`copy_reject=0`、`unmodeled=0`；`m11-slot0-off` `ER=0x434c0000`）。
+- **目视**：`m11-qemu-8qwy0nb5/m11-en/m11-en-slot2.png`（`LT 02 琥珀负片 [LV]`）与 `m11-en-slot2-lvoff.png`（`[--]`）清晰无残影。
+- **装卡包**：`outputs/phase4/m11/m12-cmat9/cli/`，`WL.PAT` **`2,086,312` B**，SHA-256 `8dd65f7bae751387c88305299414fd348bc85086361a2570c6e58b84cfedd1ce`（与 `M11.wlcp` `cmp` 一致），8 份 `LVL01..08.BIN` 均 `cmat_flags=9` / `mode=direct` / `cmat_verified=True`。
+- **测试卡 `5AD1-6B03`**：已写入 18 文件并保留用户 `LUTCFG.BIN`（槽位 `06` + LV 开启），`DCIM` `804 → 804`，旧文件隔离为 `*.14`（`WL.14P`、`LV01..08.14` 等），校验见 `outputs/phase4/m11/m12-cmat9/verified.json`，已安全卸载。
+- **真机下一步**：开机对比 `01/05/06/07/08` 实时取景色偏与饱和度；实拍 `00` 与 `05`/`06` 后**务必重进「设定菜单 → 固件版本」再关机**，确认 `LVREF.BIN` 的 `cmat_applied > 0` 与 `M9.BIN` 逐拍日志。
