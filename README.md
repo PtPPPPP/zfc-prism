@@ -4,7 +4,8 @@
 
 <p align="center">
   <a href="#功能一览">功能一览</a> ·
-  <a href="docs/PHASE4-M8-V1-ROUND2.md">实拍记录</a> ·
+  <a href="docs/MENU-ROADMAP.md">机身菜单与功能规划</a> ·
+  <a href="docs/ROADMAP.md">影像技术路线</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="integrations/zfc-qemu/README.md">QEMU 指南</a> ·
   <a href="docs/troubleshooting/README.md">卡点与解决方案</a> ·
@@ -13,9 +14,9 @@
 
 # zfc-prism
 
-**给 Nikon Z fc 的 JPEG 直出套上 3D LUT，在录像时记录六轴运动数据。** zfc-prism 是为 **Z fc C 1.81（EXPEED 6）** 开发的开源固件扩展项目。照片调色已有实拍结果，录像采样和实时取景调色仍在模拟器中验证。
+**在 Nikon Z fc 上切换八档 3D LUT，直接拍出调色后的 JPEG。** zfc-prism 面向 **Z fc C 1.81（EXPEED 6）**。照片直出和机内换档已有实拍记录，新版实时取景校色待机身复测。录像六轴采样目前通过模拟输入验证。
 
-在[一次双拍测试](docs/PHASE4-M8-V1-ROUND2.md)中，第一张 **4176 × 2784** 的 M 尺寸 JPEG 主图在机内完成了青橙调色，处理耗时约 **2.99 秒**。当时的实验版每次开机只处理首张符合条件的 M 尺寸照片，第二张按设计保留原色。
+[M10 v3 双拍](docs/troubleshooting/003-pool-return.md)中，8108、8109 两张都应用了 LUT。后续[全分辨率实拍](docs/troubleshooting/006-jpeg-playback.md)中，8115 的 5568 × 3712 主图和三张内嵌预览都呈黑白。M13 已在真机通过第八标签页和照片拍摄菜单直达行换档。M14 在「扩展功能」下加入[快门声音](docs/M14-SHUTTER.md)，支持 WAV 试听、重载和独立音量。详见[技术路线与验收标准](docs/ROADMAP.md)。
 
 > [!WARNING]
 > 项目处于实验阶段，仅适用于上述机型和固件。**原厂相机无法直接从 SD 卡加载本项目的扩展。** 安装常驻加载器涉及修改固件，可能导致相机无法启动。Z fc 的紧急恢复流程尚未经实机验证。想先试试调色，可以直接在[电脑上预览 LUT](#在电脑上预览-lut)。
@@ -24,11 +25,12 @@
 
 | 功能 | 验证进度 | 已验证的范围 |
 | --- | --- | --- |
-| [照片 3D LUT](docs/PHASE4-M8-V1-ROUND2.md) | **真机实拍** | M8 在 JPEG 编码前应用 65³ 色表。已验证 M 尺寸首张主图，L 尺寸和持续拍摄仍待验证。 |
-| [JPEG 内嵌预览](docs/DMA640-V3-HARDWARE-7912.md) | **真机实拍** | 单独给文件中的 640 × 424 预览图调色。此实验未处理 L 尺寸主图。 |
+| [照片 3D LUT](docs/troubleshooting/006-jpeg-playback.md) | **真机实拍** | M、L 尺寸主图均有成功样片。L 尺寸已验证到 5568 × 3712。 |
+| [JPEG 内嵌预览](docs/troubleshooting/008-8117-preview-retry.md) | **真机实拍** | 8118 的三张预览与主图一致。8117 的预览偏暖，仍需逐拍日志确认重试时的处理结果。 |
 | [SD 卡加载器](src/zfc_prism/loader/card_loader.py) | **真机运行** | 已从卡上加载诊断模块、写回日志，并确认机身的 ICM-42605 六轴传感器配置。 |
-| [多张照片调色](src/zfc_prism/loader/m9.py) | 离线仿真 | M9 从卡上读取色表，模拟处理多张 M 尺寸照片。实机速度和连续出片仍待测。 |
-| [实时取景调色](src/zfc_prism/loader/lv_lut.py) | 离线仿真 | LV1 通过取景曲线近似照片 LUT，取景与成片的色差仍待实测。 |
+| [连续拍摄](docs/troubleshooting/003-pool-return.md) | **真机双拍** | 8108 使用池 8，8109 使用池 16，处理耗时分别为 2.351 秒和 1.823 秒。长序列稳定性待测。 |
+| [机内换档](docs/troubleshooting/004-lut-keys.md) | **真机操作** | 在「扩展功能 → 照片色彩」切换八档，00 恢复原色。取景开关可独立切换。 |
+| [实时取景调色](docs/M12-HANDOFF.md) | 机身采样与离线标定 | 已根据机身记录拟合 3×3 矩阵和 33 点饱和度曲线。新版已装卡，取景色彩与成片的一致性待实测。 |
 | [录像运动数据](docs/PHASE3-MEDIA.md) | 离线仿真 | G1 记录带时间戳的六轴模拟样本。电脑端可转换为 JSONL 并封装进 MOV，供 Gyroflow 使用。传感器轴向、比例系数和视频同步仍待真机校准。 |
 
 ## 扩展怎么加载

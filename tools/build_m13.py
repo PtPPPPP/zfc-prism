@@ -1,0 +1,153 @@
+"""Build and statically verify M13 (slimmed WL.PAT + native Extension Menu + 8th tab + direct row)."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from zfc_prism.assembly import disassemble
+from zfc_prism.loader.card_loader import DEFAULT_RESIDENT_ID, build_card_patch
+from zfc_prism.loader.lut_combo import LV1_SOURCES, M9_SOURCES, compile_thumb_kernel
+from zfc_prism.loader.m11 import M11_SOURCES
+from zfc_prism.loader.m13 import M13_SITES, install_m13
+from zfc_prism.loader.menu_framework import MENU_SOURCES
+from zfc_prism.plan import Plan
+from zfc_prism.verify.static_gate import verify_build
+from zfc_prism.wlcp import CHECK_BASES, LINK_BASE, relocate, unpack_wlcp
+
+OUT = ROOT / "outputs/phase4/m13"
+FIRMWARE = ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi"
+RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
+
+
+def build(out: Path = OUT, *, sound=False):
+    out.mkdir(exist_ok=True, parents=True)
+    stock = FIRMWARE.read_bytes()
+    assert sha256(stock).hexdigest() == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
+    resident = (ROOT / "outputs/resident/EG198581.BIN").read_bytes()
+    assert verify_build(resident, dict(size=len(stock), sha256=RESIDENT_SHA)).passed
+
+    media_dir = ROOT / "src/media"
+    m9_kernel, m9_symbols = compile_thumb_kernel(
+        media_dir,
+        M9_SOURCES,
+        "m9_call",
+        ("m9_init", "m9_done", "m9_bind", "m9_start", "m9_export"),
+        adaptive=True,
+        ml=True,
+    )
+    lv_kernel, lv_symbols = compile_thumb_kernel(
+        media_dir, LV1_SOURCES, "lv_hook", ("lv_init", "lv_hook", "lv_export")
+    )
+    m11_kernel, m11_symbols = compile_thumb_kernel(
+        media_dir,
+        M11_SOURCES,
+        "m11_init",
+        (
+            "m11_init",
+            "m11_page_open",
+            "m11_select_slot",
+            "m11_toggle_lv",
+            "m11_export_logs",
+            "m11_get_slot_name",
+        ),
+    )
+    menu_kernel, menu_symbols = compile_thumb_kernel(
+        media_dir,
+        ("zfc_menu14.c", "dma640_clean.S") if sound else MENU_SOURCES,
+        "zfc_menu_init",
+        (
+            "zfc_menu_init",
+            "zfc_menu_get_page",
+            "zfc_menu_is_owned",
+            "zfc_menu_open_root",
+            "zfc_menu_open_direct_lut",
+            "zfc_menu_prepare_row",
+            "zfc_menu_on_rows_build",
+            "zfc_menu_render",
+            "zfc_menu_action",
+            "zfc_menu_fill_page",
+            *(("sound_init", "sound_convert", "sound_trigger", "sound_complete",
+               "sound_route", "sound_action") if sound else ()),
+        ),
+        no_jump_tables=True,
+    )
+
+    def feature(plan):
+        install_m13(
+            plan,
+            m9_kernel,
+            m9_symbols,
+            lv_kernel,
+            lv_symbols,
+            m11_kernel,
+            m11_symbols,
+            menu_kernel,
+            menu_symbols,
+        )
+
+    blob, _ = build_card_patch(stock, features=[feature])
+    patch = unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
+    assert len(blob) < 250_000, f"M13 WL.PAT should be slim (<250 KB), got {len(blob)} B"
+    assert len(patch.init) == 1
+    assert set(M13_SITES).issubset({e.address for e in patch.edits})
+
+    spans = {}
+    for base in (*CHECK_BASES, LINK_BASE):
+        plan = Plan(stock, tail_base=base, card=True)
+        feature(plan)
+        assert relocate(patch.tail, patch.relocs, base - LINK_BASE) == bytes(plan.tail)
+        for e, edit in zip(patch.edits, plan.edits, strict=True):
+            assert relocate(e.replacement, e.relocs, base - LINK_BASE) == edit.replacement
+        spans = {}
+        for addr, n, thumb, name in plan.code_spans:
+            ins = disassemble(bytes(plan.tail[addr - base : addr - base + n]), addr, thumb=thumb)
+            spans[name] = dict(bytes=n, instructions=len(ins))
+
+    m13_m = plan.features["m13"]
+    info = dict(
+        bytes=len(blob),
+        tail_bytes=len(blob) - 24,
+        spare_bytes=0x200000 - (len(blob) - 24),
+        sha256=sha256(blob).hexdigest(),
+        m9_kernel_bytes=len(m9_kernel),
+        lv_kernel_bytes=len(lv_kernel),
+        m11_kernel_bytes=len(m11_kernel),
+        menu_kernel_bytes=len(menu_kernel),
+        bases=[*CHECK_BASES, LINK_BASE],
+        relocations=len(patch.relocs),
+        init_count=len(patch.init),
+        edit_count=len(patch.edits),
+        edits=[hex(e.address) for e in patch.edits],
+        spans=spans,
+        m11_symbols=m11_symbols,
+        menu_symbols=menu_symbols,
+        offsets=dict(
+            m11_arena=m13_m["m11_arena"] - LINK_BASE,
+            m9_arena=m13_m["m9"]["arena"] - LINK_BASE,
+            m9_lut_ptr=m13_m["m9"]["lut_ptr"] - LINK_BASE,
+            lv_arena=m13_m["lv_lut"]["arena"] - LINK_BASE,
+            menu_box=m13_m["menu"]["menu_box"] - LINK_BASE,
+            last_ext_cell=m13_m["menu"]["tab"]["last_ext_cell"] - LINK_BASE,
+        ),
+    )
+    if sound:
+        from zfc_prism.loader.menu_layout import TAB_PAGE_TBL_LIT
+        from zfc_prism.loader.shutter_sound import SITES
+        assert {e.address for e in patch.edits} == set(M13_SITES) | {TAB_PAGE_TBL_LIT} | SITES.keys()
+        info["sound"] = {k: v-LINK_BASE for k, v in plan.features["sound"].items()}
+    (out / "static.json").write_text(json.dumps(info, indent=2) + "\n")
+    (out / ("M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
+    (out / "WL.PAT").write_bytes(blob)
+    return blob, plan, feature
+
+
+if __name__ == "__main__":
+    build()
+    print((OUT / "static.json").read_text())

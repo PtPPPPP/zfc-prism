@@ -252,7 +252,10 @@ struct m11_box {
     U ref_path;
     U page_id;
     char display_text[32];
-    char path_buf[32];
+    char path_buf[20];
+    U m9_lut;
+    U m9_arena_ptr;
+    U lv_arena_ptr;
     _Alignas(64) char names[MAX_SLOTS][32];
     _Alignas(64) U cfg_wire[16];
     _Alignas(64) U cfg_readback[16];
@@ -409,7 +412,7 @@ static void apply_slot(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
     lv_init_fn lvi = (lv_init_fn)(uintptr_t)(s->fn_lv_init | 1u);
 
     volatile U *m9w = (volatile U *)(uintptr_t)(m9_arena + M9_OFF_WRITER);
-    if (wait_enter(m9w)) {
+    if (m9_lut && wait_enter(m9w)) {
         if (s->active_slot == 0) {
             m9i(m9_arena, m9_lut, 0, s->ml_cb);
         } else {
@@ -517,6 +520,9 @@ void m11_init(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
     s->val_slot = 0;
     s->page_obj = 0;
     s->page_id = 0;
+    s->m9_lut = m9_lut;
+    s->m9_arena_ptr = m9_arena;
+    s->lv_arena_ptr = lv_arena;
     s->switches = 0;
     U *kw = (U *)&s->klog;
     for (U i = 0; i < (M11K_BYTES / 4u); i++) kw[i] = 0;
@@ -694,4 +700,85 @@ U m11_on_key(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena, U key_code) {
                 1u | 2u | 4u, EV_RSN_NONE,
                 s->active_slot, s->lv_enable, s->active_slot, s->lv_enable);
     return 0;
+}
+
+/* M13 Menu Framework entry points (reusing M11 state, config & LUT loading). */
+U m11_select_slot(struct m11_box *s, U slot) {
+    if (slot > MAX_SLOTS) return 0u;
+    if (slot != 0u && !(s->slot_mask & (1u << slot))) return 0u;
+    if (!try_enter(&s->locked)) return 0u;
+    U b_slot = s->active_slot, b_lv = s->lv_enable;
+    s->active_slot = slot;
+    s->switches++;
+    apply_slot(s, s->m9_arena_ptr, s->m9_lut, s->lv_arena_ptr);
+    save_cfg(s);
+    U er = compute_er(s, s->m9_arena_ptr, s->lv_arena_ptr,
+                      (s->last_er & 0x400u) != 0, (s->last_er & 0x800u) != 0,
+                      s->last_er & 0xffu);
+    s->last_er = er;
+    WR(ER_SLOT_ADDR, er);
+    klog_record(s, slot, s->page_obj, s->page_id, EV_ACT_SLOT_SWITCH,
+                1u | 2u | 4u, EV_RSN_NONE, b_slot, b_lv, s->active_slot, s->lv_enable);
+    barrier();
+    s->locked = 0;
+    return 1u;
+}
+
+U m11_toggle_lv(struct m11_box *s) {
+    if (!try_enter(&s->locked)) return 0u;
+    U b_slot = s->active_slot, b_lv = s->lv_enable;
+    s->lv_enable ^= 1u;
+    s->switches++;
+    apply_slot(s, s->m9_arena_ptr, s->m9_lut, s->lv_arena_ptr);
+    save_cfg(s);
+    U er = compute_er(s, s->m9_arena_ptr, s->lv_arena_ptr,
+                      (s->last_er & 0x400u) != 0, (s->last_er & 0x800u) != 0,
+                      s->last_er & 0xffu);
+    s->last_er = er;
+    WR(ER_SLOT_ADDR, er);
+    klog_record(s, s->lv_enable, s->page_obj, s->page_id, EV_ACT_LV_TOGGLE,
+                1u | 2u | 4u, EV_RSN_NONE, b_slot, b_lv, s->active_slot, s->lv_enable);
+    barrier();
+    s->locked = 0;
+    return 1u;
+}
+
+U m11_export_logs(struct m11_box *s) {
+    return m11_page_open(s, s->m9_arena_ptr, s->lv_arena_ptr, s->page_obj);
+}
+
+/* Format slot label for menu UI. Returns 1 if UTF-16LE (BOM stripped), 0 if ASCII. */
+U m11_get_slot_name(const struct m11_box *s, U slot, char *out, U zh) {
+    if (slot == 0u) {
+        if (zh) {
+            /* "00 原片" (厂 0x5382 is missing in Z fc HANS_FONT=2; 原片 uses verified glyphs) */
+            uint16_t *w = (uint16_t *)(void *)out;
+            w[0] = '0'; w[1] = '0'; w[2] = ' '; w[3] = 0x539fu; w[4] = 0x7247u; w[5] = 0u;
+            return 1u;
+        }
+        out[0] = '0'; out[1] = '0'; out[2] = ' '; out[3] = 'O'; out[4] = 'F'; out[5] = 'F'; out[6] = 0;
+        return 0u;
+    }
+    if (slot > MAX_SLOTS) { out[0] = 0; return 0u; }
+    const char *nm = s->names[slot - 1u];
+    if (HALF(PTR(nm)) == 0xfeffu) {
+        uint16_t *w = (uint16_t *)(void *)out;
+        char d[2];
+        fmt_2d(d, slot);
+        w[0] = (uint16_t)d[0]; w[1] = (uint16_t)d[1]; w[2] = ' ';
+        U idx = 3u;
+        for (U k = 1u; k <= 8u; k++) {
+            U c = HALF(PTR(nm) + 2u * k);
+            if (!c) break;
+            w[idx++] = (uint16_t)c;
+        }
+        w[idx] = 0u;
+        return 1u;
+    }
+    fmt_2d(out, slot);
+    out[2] = ' ';
+    U idx = 3u;
+    for (U i = 0u; i < 18u && nm[i]; i++) out[idx++] = nm[i];
+    out[idx] = 0;
+    return 0u;
 }

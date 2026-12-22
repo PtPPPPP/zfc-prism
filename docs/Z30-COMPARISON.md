@@ -1,5 +1,7 @@
 # Z fc 与 Wonder Lantern Z30 功能对照
 
+> 本文保留 12 月 19 日历史快照。当前请看[机身功能与菜单路线图](MENU-ROADMAP.md)。新核对的 Z30 构建增加星光视图实验项，云创色彩与照片 LUT 已改为互斥。Z fc 的全分辨率、双拍与换档进展见[影像路线图](ROADMAP.md)。
+
 2026-12-19 复核。Z fc C 1.81 的基线是 `8a69b21` 和本次新增的 [M9 自适应查表实验](M9-ADAPTIVE.md)。对方按 [v0.8.2 构建清单](https://github.com/WonderLantern/wonder-lantern-z30/blob/v0.8.2/src/z30_extensions/build.py) 和 [2026-12-18 主线 94a8521 的构建清单](https://github.com/WonderLantern/wonder-lantern-z30/blob/94a8521f4cf4a4263b77a634b16e45dd25a438ad/src/z30_extensions/build.py) 分开统计。
 
 **目前 Z fc 没有超过 Z30。** 发布版 full 有 24 项，主线增加星空红光后有 25 项。另列 3 个实验选项。云创色彩在相机上独立控制，按构建预设计数时并入照片 LUT，验收时需单独测。参考仓库的实机状态来自[作者说明](https://github.com/WonderLantern/wonder-lantern-z30/blob/94a8521f4cf4a4263b77a634b16e45dd25a438ad/README.md)，其中也有待验证功能。

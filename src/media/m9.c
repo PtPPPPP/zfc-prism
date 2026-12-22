@@ -130,7 +130,7 @@ void m9_init(struct m9_box *x,U lut_buf,U lut_path,U callback) {
 void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
 #endif
     x->lut_hash=0;
-    if(!lut_path) { x->lut_status=LUT_MISSING; return; }
+    if(!lut_buf || !lut_path) { x->lut_status=LUT_MISSING; return; }
     U obj[16],fd=open_file(lut_path,0,obj);
     if(fd==UNKNOWN) { x->lut_status=LUT_MISSING; return; }
     ((void(*)(U,U))0x1002c20c)(lut_buf,LUT65_BYTES+512);
@@ -455,7 +455,7 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 
     if(x->quarantined) {
         j->status=NO_COMPLETION; x->skipped_error++;
-    } else if(x->lut_status!=LUT_READY) {
+    } else if(!lut_buf || x->lut_status!=LUT_READY) {
         j->status=UNSEEN; x->skipped_no_lut++;
     } else {
         struct fixed p8,p9;

@@ -18,6 +18,20 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 PROFILES = {
+    "m14": {
+        "build": ["/usr/bin/python3", "tools/build_m14.py"],
+        "pytest": ["tests/test_m14.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_m14_qemu.py"],
+        "static_json": "outputs/phase4/m14/static.json",
+        "qemu_json": "outputs/phase4/m14/qemu.json",
+    },
+    "m13": {
+        "build": ["/usr/bin/python3", "tools/build_m13.py"],
+        "pytest": ["tests/test_m13.py", "tests/test_m11.py", "tests/test_m9.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_m13_qemu.py"],
+        "static_json": "outputs/phase4/m13/static.json",
+        "qemu_json": "outputs/phase4/m13/qemu.json",
+    },
     "m11": {
         "build": ["/usr/bin/python3", "tools/build_m11.py"],
         "pytest": ["tests/test_m11.py", "tests/test_m9.py", "tests/test_lut_combo.py", "tests/test_lv_lut.py"],

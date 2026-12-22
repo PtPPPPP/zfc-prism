@@ -23,6 +23,7 @@ def install(
     install_page: bool = True,
     install_boot: bool = True,
     clear_flag_addr: int | None = None,
+    dynamic_lut: bool = False,
 ):
     arena_size = (offsets or {}).get("arena", ARENA)
     wire_offset = (offsets or {}).get("wire", WIRE_OFFSET)
@@ -35,7 +36,13 @@ def install(
         arena_size += 1536
     arena = plan.alloc(bytes(arena_size), name="m9_arena")
     adaptive = "nv65_cached_pairs" in symbols
-    lut = plan.alloc(bytes(ADAPTIVE_BYTES if adaptive else LUT65_BYTES + 512), name="m9_lut")
+    lut_alloc_bytes = (ADAPTIVE_BYTES if adaptive else LUT65_BYTES + 512) + 64
+    if dynamic_lut:
+        lut_ptr = plan.alloc(bytes(4), name="m9_lut_ptr")
+        lut = 0
+    else:
+        lut_ptr = None
+        lut = plan.alloc(bytes(ADAPTIVE_BYTES if adaptive else LUT65_BYTES + 512), name="m9_lut")
     lut_path = plan.alloc(b"A:\\ZFC\\LUT65.BIN\0", name="m9_lut_path")
     path = plan.alloc(b"A:\\ZFC\\M9.BIN\0", name="m9_path")
     log = plan.alloc(b"A:\\ZFC\\WL.LOG\0", name="m9_log")
@@ -58,6 +65,9 @@ def install(
         readback=arena + readback_offset,
         text=arena + text_offset,
     )
+    if dynamic_lut:
+        m["lut_ptr"] = lut_ptr
+        m["lut_alloc_bytes"] = lut_alloc_bytes
 
     callback = ""
     if ml:
@@ -116,13 +126,14 @@ def install(
     clear_open = ""
     if clear_flag_addr is not None:
         clear_open = f"{constant('r0', clear_flag_addr)} movs r3, #0; str r3, [r0];"
+    lut_load = f"{constant('r3', lut_ptr)} ldr r3, [r3];" if dynamic_lut else constant("r3", lut)
     hook(
         "m9_job",
         JOB,
         "mov r0,r5; bl 0x10216206; cbz r0,done; mov r4,r6; done:",
         f"""
         {clear_open}
-        mov r2,r1; mov r1,r5; {constant('r3', lut)}
+        mov r2,r1; mov r1,r5; {lut_load}
         {call('m9_call')} cbz r0,notify; mov r4,r6;
     notify:
         {go(JOB + 10)}
