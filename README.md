@@ -5,7 +5,7 @@
 <p align="center">
   <a href="#功能一览">功能一览</a> ·
   <a href="docs/MENU-ROADMAP.md">机身菜单与功能规划</a> ·
-  <a href="docs/ROADMAP.md">影像技术路线</a> ·
+  <a href="docs/ROADMAP.md">M15–M18 开发路线</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="integrations/zfc-qemu/README.md">QEMU 指南</a> ·
   <a href="docs/troubleshooting/README.md">卡点与解决方案</a> ·
@@ -16,7 +16,7 @@
 
 **在 Nikon Z fc 上切换八档 3D LUT，直接拍出调色后的 JPEG。** zfc-prism 面向 **Z fc C 1.81（EXPEED 6）**。照片直出和机内换档已有实拍记录，新版实时取景校色待机身复测。录像六轴采样目前通过模拟输入验证。
 
-[M10 v3 双拍](docs/troubleshooting/003-pool-return.md)中，8108、8109 两张都应用了 LUT。后续[全分辨率实拍](docs/troubleshooting/006-jpeg-playback.md)中，8115 的 5568 × 3712 主图和三张内嵌预览都呈黑白。M13 已在真机通过第八标签页和照片拍摄菜单直达行换档。M14 在「扩展功能」下加入[快门声音](docs/M14-SHUTTER.md)，支持 WAV 试听、重载和独立音量。详见[技术路线与验收标准](docs/ROADMAP.md)。
+[M10 v3 双拍](docs/troubleshooting/003-pool-return.md)中，8108、8109 两张都应用了 LUT。后续[全分辨率实拍](docs/troubleshooting/006-jpeg-playback.md)中，8115 的 5568 × 3712 主图和三张内嵌预览都呈黑白。M13 已在真机通过第八标签页和照片拍摄菜单直达行换档。M14 在「扩展功能」下加入[快门声音](docs/M14-SHUTTER.md)，支持 WAV 试听、重载和独立音量。M14.1 已确认拍照时可播放声音。[M15 取景显示](docs/M15-VIEW.md)首包已装卡，待实测。详见[技术路线与验收标准](docs/ROADMAP.md)。
 
 > [!WARNING]
 > 项目处于实验阶段，仅适用于上述机型和固件。**原厂相机无法直接从 SD 卡加载本项目的扩展。** 安装常驻加载器涉及修改固件，可能导致相机无法启动。Z fc 的紧急恢复流程尚未经实机验证。想先试试调色，可以直接在[电脑上预览 LUT](#在电脑上预览-lut)。

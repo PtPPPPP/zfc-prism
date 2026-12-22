@@ -196,8 +196,11 @@ def install_menu_framework(
 
     sound = "sound_init" in menu_symbols
     root_ids = (*ml.ROOT_IDS, 0x241B) if sound else ml.ROOT_IDS
+    view = "view_init" in menu_symbols
+    if view:
+        root_ids = (*root_ids, 0x2421)
     rows = len(root_ids)
-    menu_box = plan.alloc(bytes(832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
+    menu_box = plan.alloc(bytes(1088 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
     mf = {k: menu_cpu + v for k, v in menu_symbols.items()}
 
@@ -352,6 +355,25 @@ def install_menu_framework(
             plan.put(menu_box + 556 + i*4, struct.pack("<I", meta))
         from .shutter_sound import install_audio
         install_audio(plan, menu_box + 576, mf)
+    if view:
+        assert len(str_ptrs) == 51
+        for en, zh in (("View Assist", "取景显示"), ("Focal length", "焦距显示"),
+                       ("Photo highlights", "照片高光显示"), ("Brightness", "亮度"),
+                       ("Histogram DISP", "直方图 DISP"), ("All", "全部"),
+                       ("Normal", "标准"), ("+ Horizon", "+ 水平")):
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+        layout = _make_leaf_layout(plan, im, "view_layout", 270, 0x2426)
+        geom = _make_geom(plan, "view", visible=4, label_x1=380, val_x0=390)
+        disp = plan.alloc(struct.pack("<4I", *([page_ev]*4)), name="view_events")
+        for i, flags in enumerate((0x1209, 0x3009)):
+            ctrls = _make_controls(plan, f"view_c{i}", tuple(range(0x2422, 0x2426)),
+                                   ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
+            meta = _make_page_meta(plan, f"view_m{i}", leaf_flags, geom, layout, ctrls,
+                                   disp, 0x40004, ext_extra)
+            plan.put(menu_box + 876 + i*4, struct.pack("<I", meta))
+        from .view_assist import install_view
+        install_view(plan, menu_box + 896, mf)
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address
@@ -390,7 +412,7 @@ def install_menu_framework(
     asm_lines.append(invoke(mf["zfc_menu_init"]))
     # Assign our shared vtable (+16 = +4 words) to all four extension page objects.
     asm_lines.append(constant("r1", vtable))
-    for page_off in (240, 288, 336, 384) + ((512,) if sound else ()):
+    for page_off in (240, 288, 336, 384) + ((512,) if sound else ()) + ((832,) if view else ()):
         asm_lines.append(f"{constant('r0', page_off + 16)} str r1, [r4, r0];")
     # Apply RAM metadata patches (Photo Shooting direct row & 8th menu tab) after menu_box is ready.
     for addr, val in all_ram_writes:
@@ -616,6 +638,7 @@ def install_menu_framework(
             preset=ml.PRESET_PAGE,
             status=ml.STATUS_PAGE,
             **({"sound": 962} if sound else {}),
+            **({"view": 963} if view else {}),
         ),
         photo_direct_installed=install_photo_direct,
     )

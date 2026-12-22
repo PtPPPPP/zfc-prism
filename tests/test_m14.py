@@ -26,18 +26,18 @@ def words(*values):
 
 
 class Camera:
-    def __init__(self):
+    def __init__(self, out=OUT, feature="sound", sites=SITES):
         self.uc = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(BASE, 0x200000)
-        u.mem_map(0x10000000, 0x400000)
+        u.mem_map(0x10000000, 0x800000)
         u.mem_map(0xc1800000, 0xb00000)
-        patch = unpack_wlcp((OUT/"WL.PAT").read_bytes())
-        offsets = json.loads((OUT/"static.json").read_text())["sound"]
+        patch = unpack_wlcp((out/"WL.PAT").read_bytes())
+        offsets = json.loads((out/"static.json").read_text())[feature]
         self.fn = {k:BASE+v for k,v in offsets.items()}
         self.s = self.fn["state"]
         u.mem_write(BASE, relocate(patch.tail, patch.relocs, BASE-LINK_BASE))
         for e in patch.edits:
-            if e.address in SITES:
+            if e.address in sites:
                 u.mem_write(e.address, relocate(e.replacement, e.relocs, BASE-LINK_BASE))
         u.mem_write(0xc180ffe4, b"\x04")
         self.files = {WAV:demo(0)}

@@ -1,8 +1,12 @@
-# Nikon Z fc C 1.81 · Codex Fast Handoff (2026-12-22, M13 Real-HW PASS → Phase 2 M14)
+# Nikon Z fc C 1.81 · M15 首包待实测
 
 Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc-prism-main`.
 
-## M14.1 · 2026-12-22 普通拍照触发修复，已装卡，待实听
+## M15 · 2026-12-22 已装卡，待实机验证
+- [四阶段路线](ROADMAP.md) · [首包功能、地址、上机步骤与日志字段](M15-VIEW.md)。下次先读卡上 WL.LOG、VIEWLOG.BIN 和用户反馈。
+- fast_gate.py m15 通过。141632 B，SHA-256 `dd1dfb41479feea56061e057b915a8e2d89f48ba98e510e7f17eab30622e3566`。M14.1 旧包为 WL.18P。
+
+## M14.1 · 普通拍照触发修复，用户已确认实机生效
 - DSC_8129–8131 电子前帘且静音关闭，旧版会拦截。有效 WAV 现支持普通和静音照片。拍完重进声音页导出 SNDDIAG.BIN，见 [字段说明](M14-SHUTTER.md)。
 - `fast_gate.py m14-shot` 新增用例 1 通过，QEMU 模拟普通、静音、录像入队 1/1/0。138640 B，SHA-256 `2f331c97730e221821132ccbe83a26b62342eeb1545bdb6d747667ed9946e101`，卡上旧包 WL.17P，保留 2.WAV、100%，已卸载。
 
@@ -33,7 +37,6 @@ Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc
   - Silent shot trigger `0x04190001`: `0x1007277C`.
   - PCM format tag `0x01010502`: `0x11F00C7E`, `0x11F038BB` (plus `0x11F8696A`, `0x11F895A7`).
 - **Menu allocation notes**: free control IDs `0x241B..0x2420` (unused across stock pages); free page IDs `962..973`. Keep `put_ascii_auto()`, `lbl_wide_mask`/`val_wide_mask`, unique leaf `title_id` per page, and `no_jump_tables=True` (zero `.rodata` in `zfc_menu.c`).
-- **Next after M14 (Phase 3)**: 3A display/shooting (`focal-length`, `photo-zebra`, `nef-menu`, `custom-disp`); 3B creative pipeline (soft focus, film grain, date stamp, LUT strength, Fn+Dial bar); 3C video & Gyroflow (`ICM-42605` FIFO, bitrate/slow-mo, rotation).
 
 ## 3. Fast-Execution & Lean-Verification Rules (No Over-Defensiveness)
 - **Only 2 hard prohibitions**:

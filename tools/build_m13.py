@@ -26,7 +26,7 @@ FIRMWARE = ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi"
 RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
 
 
-def build(out: Path = OUT, *, sound=False):
+def build(out: Path = OUT, *, sound=False, view=False):
     out.mkdir(exist_ok=True, parents=True)
     stock = FIRMWARE.read_bytes()
     assert sha256(stock).hexdigest() == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
@@ -60,7 +60,7 @@ def build(out: Path = OUT, *, sound=False):
     )
     menu_kernel, menu_symbols = compile_thumb_kernel(
         media_dir,
-        ("zfc_menu14.c", "dma640_clean.S") if sound else MENU_SOURCES,
+        ("zfc_menu15.c" if view else "zfc_menu14.c", "dma640_clean.S") if sound else MENU_SOURCES,
         "zfc_menu_init",
         (
             "zfc_menu_init",
@@ -75,6 +75,7 @@ def build(out: Path = OUT, *, sound=False):
             "zfc_menu_fill_page",
             *(("sound_init", "sound_convert", "sound_trigger", "sound_complete",
                "sound_route", "sound_action") if sound else ()),
+            *(("view_focal", "view_init", "view_action") if view else ()),
         ),
         no_jump_tables=True,
     )
@@ -140,10 +141,15 @@ def build(out: Path = OUT, *, sound=False):
     if sound:
         from zfc_prism.loader.menu_layout import TAB_PAGE_TBL_LIT
         from zfc_prism.loader.shutter_sound import SITES
-        assert {e.address for e in patch.edits} == set(M13_SITES) | {TAB_PAGE_TBL_LIT} | SITES.keys()
+        expected = set(M13_SITES) | {TAB_PAGE_TBL_LIT} | SITES.keys()
+        if view:
+            from zfc_prism.loader.view_assist import SITES as view_sites
+            expected.update(view_sites)
+            info["view"] = {k: v-LINK_BASE for k, v in plan.features["view"].items()}
+        assert {e.address for e in patch.edits} == expected
         info["sound"] = {k: v-LINK_BASE for k, v in plan.features["sound"].items()}
     (out / "static.json").write_text(json.dumps(info, indent=2) + "\n")
-    (out / ("M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
+    (out / ("M15.wlcp" if view else "M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
     (out / "WL.PAT").write_bytes(blob)
     return blob, plan, feature
 

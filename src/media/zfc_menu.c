@@ -92,6 +92,9 @@ typedef uint32_t U;
 
 #ifdef M14
 #include "shutter_sound.h"
+#ifdef M15
+#include "view_assist.h"
+#endif
 #endif
 
 struct zfc_menu_box {
@@ -136,6 +139,11 @@ struct zfc_menu_box {
     _Alignas(16) U sound_page[11];
     U sound_meta[2];
     _Alignas(16) struct sound snd;
+#ifdef M15
+    U view_page[11];
+    U view_meta[2];
+    _Alignas(16) struct view view;
+#endif
 #endif
 };
 
@@ -152,6 +160,11 @@ _Static_assert(offsetof(struct zfc_menu_box, status_page) == 384u, "status_page"
 _Static_assert(offsetof(struct zfc_menu_box,sound_page)==512, "sound page");
 _Static_assert(offsetof(struct zfc_menu_box,sound_meta)==556, "sound metadata");
 _Static_assert(offsetof(struct zfc_menu_box,snd)==576, "sound state");
+#ifdef M15
+_Static_assert(offsetof(struct zfc_menu_box,view_page)==832,"view page");
+_Static_assert(offsetof(struct zfc_menu_box,view_meta)==876,"view metadata");
+_Static_assert(offsetof(struct zfc_menu_box,view)==896,"view state");
+#endif
 #else
 _Static_assert(sizeof(struct zfc_menu_box) <= 512u, "zfc_menu_box size");
 #endif
@@ -249,6 +262,9 @@ static U put_slot_label(struct zfc_menu_box *m, U slot, U text_slot, int zh) {
 static void sync_page_metas(struct zfc_menu_box *m, int zh) {
 #ifdef M14
     m->sound_page[10]=m->sound_meta[zh];
+#ifdef M15
+    m->view_page[10]=m->view_meta[zh];
+#endif
 #endif
     m->root_page[10]   = zh ? m->root_meta_utf16   : m->root_meta_ascii;
     m->lut_page[10]    = zh ? m->lut_meta_utf16    : m->lut_meta_ascii;
@@ -302,6 +318,24 @@ static void sound_rows(struct zfc_menu_box *m,int zh) {
 }
 #endif
 
+#ifdef M15
+static void view_rows(struct zfc_menu_box *m,int zh) {
+    struct view *v=&m->view;
+    put_pair(m,VIEW_TITLE,S_VIEW,zh);
+    for(U i=0;i<4;i++) put_pair(m,m->label_slots[i],S_VIEW+2+2*i,zh);
+    put_pair(m,m->value_slots[0],v->focal==2?S_ALL:v->focal?S_ON:S_OFF,zh);
+    if(v->pattern) {
+        fmt_u32(m->text_buf,v->pattern);
+        put_ascii_auto(m->value_slots[1],m->text_buf,zh);
+    } else put_pair(m,m->value_slots[1],S_OFF,zh);
+    U level=v->level==0?255:v->level==1?248:235-11*(v->level-2);
+    fmt_u32(m->text_buf,level);
+    put_ascii_auto(m->value_slots[2],m->text_buf,zh);
+    U mode=v->hist==0?S_NATIVE:v->hist==1?S_NATIVE+2:v->hist==2?S_ALL:S_OFF;
+    put_pair(m,m->value_slots[3],mode,zh);
+}
+#endif
+
 void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
     if (!m || !m->ready) return;
     int zh = is_zh();
@@ -325,6 +359,13 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
 #ifdef M14
         put_pair(m,m->label_slots[2],S_SOUND,zh);
         sound_label(m,m->value_slots[2],zh);
+#ifdef M15
+        put_pair(m,m->label_slots[3],S_VIEW,zh);
+        if(!m->view.saved) put_pair(m,m->value_slots[3],S_UNSAVED,zh);
+        else put_ascii_auto(m->value_slots[3],(const char *)(uintptr_t)str_ptr(m,S_DASH),zh);
+    } else if(page_idx==VIEW_PAGE) {
+        view_rows(m,zh);
+#endif
     } else if(page_idx==SOUND_PAGE) {
         sound_rows(m,zh);
 #endif
@@ -357,7 +398,9 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         else put_ascii_auto(m->value_slots[0], (const char *)(uintptr_t)str_ptr(m, S_NOMEM), zh);
         put_pair(m, m->label_slots[1], S_VERSION, zh);
         fmt_ver_row(m->text_buf, active, count_bits(mask));
-#ifdef M14
+#ifdef M15
+        m->text_buf[2]='5';
+#elif defined(M14)
         m->text_buf[2]='4';
 #endif
         put_ascii_auto(m->value_slots[1], m->text_buf, zh);
@@ -416,6 +459,11 @@ void zfc_menu_init(struct zfc_menu_box *m) {
     MEMCPY_ARM(PTR(m->sound_page),PTR(m->status_page),44u);
     m->sound_page[0]=(SOUND_PAGE<<16)|2;
     sound_init(&m->snd);
+#ifdef M15
+    MEMCPY_ARM(PTR(m->view_page),PTR(m->status_page),44u);
+    m->view_page[0]=(VIEW_PAGE<<16)|2;
+    view_init(&m->view);
+#endif
 #endif
     m->export_done = 0u;
     m->last_er = RD(m->m11_box + M11_OFF_LAST_ER);
@@ -427,6 +475,9 @@ U zfc_menu_get_page(struct zfc_menu_box *m, U grp, U idx) {
     if (!m || !m->ready || grp != 2u) return 0u;
 #ifdef M14
     if(idx==SOUND_PAGE) return PTR(m->sound_page);
+#ifdef M15
+    if(idx==VIEW_PAGE) return PTR(m->view_page);
+#endif
 #endif
     if (idx == ROOT_PAGE)      return PTR(m->root_page);
     if (idx == PHOTO_LUT_PAGE) return PTR(m->lut_page);
@@ -439,6 +490,9 @@ U zfc_menu_is_owned(struct zfc_menu_box *m, U page_obj) {
     if (!m || !m->ready) return 0u;
 #ifdef M14
     if(page_obj==PTR(m->sound_page)) return 1;
+#ifdef M15
+    if(page_obj==PTR(m->view_page)) return 1;
+#endif
 #endif
     return page_obj == PTR(m->root_page) || page_obj == PTR(m->lut_page) ||
            page_obj == PTR(m->picker_page) || page_obj == PTR(m->status_page);
@@ -537,6 +591,9 @@ void zfc_menu_render(struct zfc_menu_box *m, U page_obj) {
     }
 #ifdef M14
     if(page_idx==SOUND_PAGE) { title_id=0x2420; title_slot=SOUND_TITLE; }
+#ifdef M15
+    if(page_idx==VIEW_PAGE) { title_id=0x2426; title_slot=VIEW_TITLE; }
+#endif
 #endif
     U tw = CALL2(WIDGET_FIND_FN, title_id, root_w);
     if (tw) {
@@ -581,6 +638,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
         if (row == 0u) {
 #ifdef M14
             sound_export(&m->snd);
+#ifdef M15
+            view_export(&m->view);
+#endif
 #endif
             m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
             m->export_done = 1u;
@@ -596,10 +656,20 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             sound_export(&m->snd);
             reset_page_top(m->sound_page);
             open_ext_page(m,SOUND_PAGE,m->sound_page,0x241c);
+#ifdef M15
+        } else if(row==3) {
+            reset_page_top(m->view_page);
+            open_ext_page(m,VIEW_PAGE,m->view_page,0x2422);
+#endif
         }
     } else if(page_idx==SOUND_PAGE && row<4) {
         sound_action(&m->snd,row);
         open_ext_page(m,SOUND_PAGE,m->sound_page,0x241c+row);
+#ifdef M15
+    } else if(page_idx==VIEW_PAGE && row<4) {
+        view_action(&m->view,row);
+        open_ext_page(m,VIEW_PAGE,m->view_page,0x2422+row);
+#endif
 #else
         }
 #endif
