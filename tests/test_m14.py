@@ -175,7 +175,7 @@ def test_trigger_queue_pcm_and_stock(cam):
     assert c.call("sound_trigger",c.s)==0
     c.action(0)
     c.action(0)
-    for mode,silent in ((1,1),(0,0),(0,1)):
+    for mode,silent in ((1,1),(0,1)):
         c.props.update({0x188c:mode,0x46c:silent})
         assert c.call("sound_trigger",c.s)==silent*(1-mode)
     assert c.queued==[(1,31,0,0,0,0,1,18,c.fn["callback"]|1)]
@@ -219,3 +219,23 @@ def test_shot_notification_preserves_event_and_result(cam):
     assert u.reg_read(PC)==0x10072526 and u.reg_read(SP)==STACK
     assert events==[(0x4190004,STACK)] and u.reg_read(R0)==0x12345678
     assert len(c.queued)==1
+
+def test_efcs_saved_slot2_and_silent(cam):
+    c=cam
+    c.files[CFG]=words(0x31444e53,4,4,0xcebfb128)
+    c.files[r"A:\ZFC\SHUTTER\2.WAV"]=wav([1600,-300]*4160)
+    c.call("sound_init",c.s)
+    assert c.read(c.s,4)==(4,4,0,199680)
+    reads=c.reads
+    for mode,silent in ((0,0),(0,1),(1,0),(1,1)):
+        c.props.update({0x188c:mode,0x46c:silent})
+        assert c.call("sound_trigger",c.s)==1-mode
+        if not mode:
+            assert c.call("sound_trigger",c.s)==0
+            c.uc.mem_write(A,words(18,0))
+            c.call("callback",0x4180023,A)
+    assert len(c.queued)==2 and c.reads==reads
+    c.props.update({0x188c:0,0x46c:0})
+    c.action(0)  # missing WAV, natural mechanical shutter only
+    assert not c.call("sound_trigger",c.s)
+    assert c.read(c.s+80)==(2,)

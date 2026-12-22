@@ -23,7 +23,9 @@ struct sound {
     U paths[6]; /* config, SHUTTER.WAV, 1..4 */
     U input_bytes, last_row;
     /* Align the actual DMA buffer inside this allocation at runtime. */
-    uint8_t config[192];
+    U diag_path, shots, mode, silent, sent, rejected, formats, packets;
+    U started, completed, error, exported, shot_slot, shot_bytes, blocked, last_busy;
+    uint8_t config[128];
 };
 _Static_assert(sizeof(struct sound)==256,"sound state");
 static U cfg_buffer(struct sound *s) { return (PTR(s->config)+63u)&~63u; }
@@ -122,7 +124,11 @@ static void sound_release(struct sound *s) {
     __atomic_store_n(&s->busy,0,__ATOMIC_RELEASE);
 }
 U sound_complete(struct sound *s,U event,U info) {
-    if(event==0x04180023u && info && BYTE(info)==18) {
+    if(!info || BYTE(info)!=18) return 1;
+    if(event==0x04180022u) s->started++;
+    if(event==0x04180023u) {
+        s->completed++;
+        s->error=RD(info+4);
         if(RD(info+4)) s->result=S_FAIL;
         sound_release(s);
     }
@@ -147,9 +153,21 @@ static U sound_play(struct sound *s) {
     return 0;
 }
 U sound_trigger(struct sound *s) {
-    if(!s->slot || CALL1(0x10197ddc,0x188c)!=0 ||
-       CALL1(0x10197ddc,0x046c)!=1 || !sound_claim(s)) return 0;
-    if(sound_play(s)) return 1;
+    if(!s->slot) return 0;
+    s->shots++;
+    s->mode=CALL1(0x10197ddc,0x188c);
+    if(s->mode) return 0;
+    s->silent=CALL1(0x10197ddc,0x046c);
+    if(!sound_claim(s)) { s->blocked++; return 0; }
+    s->shot_slot=s->slot;
+    s->shot_bytes=s->length;
+    s->last_busy=BYTE(0xc1889048);
+    /* A selected WAV is explicit opt-in, including EFCS and mechanical
+     * stills. Without a WAV these already have the physical shutter. */
+    if(s->length || s->silent==1) {
+        if(sound_play(s)) { s->sent++; return 1; }
+        s->rejected++;
+    }
     sound_release(s);
     return 0;
 }
@@ -158,6 +176,8 @@ U sound_trigger(struct sound *s) {
 U sound_route(struct sound *s,U arg,U data) {
     if(BYTE(0xc21c0384)!=18 || RD(0xc21c0388)!=s->callback ||
        !__atomic_load_n(&s->busy,__ATOMIC_ACQUIRE) || !s->length) return 2;
+    if(data) s->packets++;
+    else s->formats++;
     U packet[6];
     packet[0]=data?s->wav+WAV_SPACE:0x01010502;
     packet[1]=s->length;
@@ -182,4 +202,15 @@ void sound_action(struct sound *s,U row) {
         if(row!=3 || !s->saved) s->saved=sound_save(s);
     }
     sound_release(s);
+}
+
+
+/* On-demand snapshot on menu entry. Never write to SD in a shot callback. */
+static void sound_export(struct sound *s) {
+    if(!s->shots || s->exported==s->shots) return;
+    U buf=cfg_buffer(s);
+    WR(buf,0x31444e53);
+    for(U k=1;k<16;k++) WR(buf+4*k,RD(PTR(&s->diag_path)+4*k));
+    WR(buf+44,s->busy);
+    if(sound_io(s->diag_path,buf,64,1)==64 && !RD(buf+44)) s->exported=RD(buf+4);
 }

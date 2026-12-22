@@ -579,6 +579,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 
     if (page_idx == ROOT_PAGE) {
         if (row == 0u) {
+#ifdef M14
+            sound_export(&m->snd);
+#endif
             m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
             m->export_done = 1u;
             m->status_page[1] = PTR(m->root_page);
@@ -590,6 +593,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE);
 #ifdef M14
         } else if(row==2) {
+            sound_export(&m->snd);
             reset_page_top(m->sound_page);
             open_ext_page(m,SOUND_PAGE,m->sound_page,0x241c);
         }

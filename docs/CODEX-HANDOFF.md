@@ -2,6 +2,10 @@
 
 Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc-prism-main`.
 
+## M14.1 · 2026-12-22 普通拍照触发修复，已装卡，待实听
+- DSC_8129–8131 电子前帘且静音关闭，旧版会拦截。有效 WAV 现支持普通和静音照片。拍完重进声音页导出 SNDDIAG.BIN，见 [字段说明](M14-SHUTTER.md)。
+- `fast_gate.py m14-shot` 新增用例 1 通过，QEMU 模拟普通、静音、录像入队 1/1/0。138640 B，SHA-256 `2f331c97730e221821132ccbe83a26b62342eeb1545bdb6d747667ed9946e101`，卡上旧包 WL.17P，保留 2.WAV、100%，已卸载。
+
 ## M14 · 2026-12-22 已装卡，待实机听音
 - [操作与地址](M14-SHUTTER.md) · 138408 B，SHA-256 `c7f6a10728e42231039529bfeb6e7f877e51697d542f5afc85e4208d85370bb3`。
 - 定向 4 项通过，QEMU 冷启动与模拟队列通过。原厂字体缺“厂”，改用“原声”。默认关闭，音量 100%。

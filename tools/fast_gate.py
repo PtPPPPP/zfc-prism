@@ -18,6 +18,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 PROFILES = {
+    "m14-shot": {
+        "build": ["/usr/bin/python3", "tools/build_m14.py"],
+        "pytest": ["tests/test_m14.py::test_efcs_saved_slot2_and_silent"],
+        "qemu": ["/usr/bin/python3", "tools/verify_m14_shot_qemu.py"],
+        "static_json": "outputs/phase4/m14/static.json",
+        "qemu_json": "outputs/phase4/m14/shot.json",
+    },
     "m14": {
         "build": ["/usr/bin/python3", "tools/build_m14.py"],
         "pytest": ["tests/test_m14.py"],

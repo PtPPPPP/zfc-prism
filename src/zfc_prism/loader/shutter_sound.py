@@ -30,6 +30,8 @@ def install_audio(plan, state, funcs):
         ptr = plan.alloc(("A:\\ZFC\\" + path).encode("ascii") + bytes(1))
         plan.put(state+32+4*i, struct.pack("<I", ptr))
 
+    diag = plan.alloc(br"A:\ZFC\SNDDIAG.BIN" + bytes(1))
+    plan.put(state+64, struct.pack("<I", diag))
     shot = stub("notify", f"""
         {constant('r0',0x04190004)} mov r1,sp; blx r2;
         push {{r0-r3,r12,lr}};
