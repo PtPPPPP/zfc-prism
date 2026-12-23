@@ -411,3 +411,39 @@ def test_crop_exif_and_dcf_thumbnail(view):
     assert encode(5568, 3712, 5568, 0x8a600000) == params
     assert exif(1) == (5568, 3712)
     assert encode(160, 120, 160, y) == params
+
+
+def test_panel_handoff_keeps_native_evf(view):
+    """Switch from the saved LCD settings to non-LCD routes and back."""
+    c = view
+    _setup_scope_env(c)
+    u = c.uc
+    c.call("view_action", c.s, 3)  # histogram on all LCD pages
+    u.mem_write(c.s+60, words(1, 3))  # RGB, 16:9
+    u.mem_write(DESC+48, words(ENTRY))
+    u.mem_write(ENTRY+36, words(0xc2010000))
+    c.call("view_focal", c.s, 160)
+    assert u.mem_read(ENTRY+1, 1)[0] == 1
+    for screen in (2, 1, 255):
+        u.mem_write(0xc1825b01, bytes([screen]))
+        u.mem_write(0xc1823d9c+16, words(0x98765432))
+        for page in (0, 2):
+            u.mem_write(SNAP+0x192, bytes([page]))
+            run(c, 0x10447f4c, 0x10447f5a if page==2 else 0x10447f80)
+            run(c, 0x1036da14, 0x1036da1e if page==2 else 0x1036da26, r0=SNAP)
+        assert c.read(HIST_DESC+4, 9) == (0x444,)*9
+        c.call("view_focal", c.s, 160)
+        assert u.mem_read(ENTRY+1, 1)[0] == 0
+        _run_hist_hook(c, expect_handled=False)
+    # Transition with an EVF-sized surface and a stale LCD identifier.
+    u.mem_write(0xc1825b01, bytes([0]))
+    u.mem_write(SCR_DIM, struct.pack("<2H", 1280, 960))
+    _run_hist_hook(c, expect_handled=False)
+    assert not any(u.mem_read(OSD_FB, CW*CH*4))
+    assert c.read(c.s+116, 2) == (15, 4)
+    u.mem_write(SCR_DIM, struct.pack("<2H", CW, CH))
+    c.call("view_focal", c.s, 160)
+    assert c.read(HIST_DESC+4, 9) == (0xfff,)*9
+    _run_hist_hook(c, expect_handled=True)
+    assert c.read(c.s+76)[0] == 1
+    assert u.mem_read(ENTRY+1, 1)[0] == 1

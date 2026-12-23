@@ -112,9 +112,10 @@ def install_view(plan, state, funcs):
         (0x1036DA14, "widget", constant("r4",0x107439d0), 0x1036DA1E, 0x1036DA26),
     ):
         hook(site, name, f"""
-            {original} ldrb.w r0,[r0,#0x192]; {constant('r2',state)}
-            ldr r3,[r2,#52]; adds r3,#1; str r3,[r2,#52]; str r0,[r2,#56];
-            ldr r2,[r2,#12]; lsrs r2,r0; lsls r2,r2,#31; beq hidden;
+            {original} ldrb.w r0,[r0,#0x192];
+            push {{r0-r3,r12,lr}}; mov r1,r0; {constant('r0',state)}
+            {invoke(funcs['view_hist_allowed'])} cmp r0,#0;
+            pop {{r0-r3,r12,lr}}; beq hidden;
             {resume(yes)}
         hidden: {resume(no)}
         """)

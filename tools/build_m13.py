@@ -75,7 +75,7 @@ def build(out: Path = OUT, *, sound=False, view=False):
             "zfc_menu_fill_page",
             *(("sound_init", "sound_convert", "sound_trigger", "sound_complete",
                "sound_route", "sound_action") if sound else ()),
-            *(("view_focal", "view_init", "view_action", "view_scope_render", "view_crop_jpeg", "view_exif_size") if view else ()),
+            *(("view_focal", "view_hist_allowed", "view_init", "view_action", "view_scope_render", "view_crop_jpeg", "view_exif_size") if view else ()),
         ),
         no_jump_tables=True,
     )

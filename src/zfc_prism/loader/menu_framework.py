@@ -200,7 +200,7 @@ def install_menu_framework(
     if view:
         root_ids = (*root_ids, 0x2421)
     rows = len(root_ids)
-    menu_box = plan.alloc(bytes(1152 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
+    menu_box = plan.alloc(bytes(1216 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
     mf = {k: menu_cpu + v for k, v in menu_symbols.items()}
 

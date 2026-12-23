@@ -1,6 +1,10 @@
-# Nikon Z fc C 1.81 · M15.2d 已装卡待实测
+# Nikon Z fc C 1.81 · M15.2e 已装卡待实测
 
 Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc-prism-main`.
+
+## M15.2e · 2026-12-23 电子取景器回退原厂，已写卡卸载
+- LCD 720×480 自绘，其他输出回退。卡上 8145 早于 2d 启动，新版回放尚未验证。下次看新 JPEG、96 B VIEWLOG 和眼感应切换反馈，见 [M15-VIEW](M15-VIEW.md)。
+- fast_gate.py m15 定向 2 项与一次 QEMU 通过。195644 B，SHA-256 `204fdc2476dc41544c76782e93f26db6e1ae87477f76d501fbbb3cf2c50eea7e`。旧包 WL.25P，旧日志 WL.25L。
 
 ## M15.2d · 2026-12-23 已装卡，待验证 EXIF 与缩略图
 - [实机证据与上机步骤](M15-VIEW.md) · M15.1 焦距和直方图叠加、M15.2b RGB 已通过。M15.2c 的 102Z_FC_/DSC_8142..8145 主图和两级预览均已裁切，EXIF 与 160×120 缩略图仍为原构图。无新 VIEWLOG.BIN。

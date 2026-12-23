@@ -40,7 +40,9 @@ struct view {
     U crop_buf;
     volatile U crop_hits;
     U thumb_buf;
-    uint8_t buffer[128];
+    volatile U seen_screens, native_draws, last_canvas, exif_main, exif_count;
+    U layout_screen;
+    uint8_t buffer[160]; /* 96 bytes even after aligning to a cache line */
 };
 _Static_assert(offsetof(struct view,zebra)==8 && offsetof(struct view,pages)==12,"view hooks");
 _Static_assert(offsetof(struct view,photo_calls)==48 && offsetof(struct view,last_disp)==56,"view log");
@@ -48,7 +50,7 @@ _Static_assert(offsetof(struct view,scratch)==68,"view scratch");
 _Static_assert(offsetof(struct view,render_calls)==72 && offsetof(struct view,plane_misses)==80,"view diag");
 _Static_assert(offsetof(struct view,crop_buf)==104 && offsetof(struct view,crop_hits)==108 &&
                offsetof(struct view,thumb_buf)==112,"view crop");
-_Static_assert(sizeof(struct view)<=256,"view storage");
+_Static_assert(sizeof(struct view)<=320,"view storage");
 
 struct lv_plane {
     U ya, ua, ys, us, w, h, nv12;
@@ -150,15 +152,17 @@ static int view_probe_base(struct view *v, U base, struct lv_plane *pl) {
     return 1;
 }
 
-static int view_find_plane(struct view *v, U scr, struct lv_plane *pl) {
-    U b0 = (scr == 1u) ? 0x20140000u : 0x20144000u;
-    U b1 = (scr == 1u) ? 0x20148000u : 0x20140000u;
-    U b2 = (scr == 1u) ? 0x20144000u : 0x20148000u;
-    if (view_probe_base(v, b0, pl)) return 1;
-    if (view_probe_base(v, b1, pl)) return 1;
-    if (view_probe_base(v, b2, pl)) return 1;
+/* Only sample the LCD controller. Never scan other outputs during a handoff. */
+static int view_find_plane(struct view *v, struct lv_plane *pl) {
+    if (view_probe_base(v, 0x20144000u, pl)) return 1;
     v->plane_misses++;
     return 0;
+}
+
+static U view_screen(struct view *v) {
+    U screen=BYTE(VIEW_SCR_ADDR);
+    v->seen_screens |= screen<3u ? (1u<<screen) : 8u;
+    return screen;
 }
 
 static inline void view_sample_rgb(const struct lv_plane *pl, U sx, U sy, U *ro, U *go, U *bo) {
@@ -535,27 +539,27 @@ U view_scope_render(struct view *v, U ctx) {
     v->render_calls++;
     if (!ctx || !RD(ctx + 0x28u)) { v->fail_stage = 1u; return 0u; }
     if (v->scope == 0u && v->mask == 0u) { v->fail_stage = 2u; return 0u; }
-    U scr = BYTE(VIEW_SCR_ADDR);
-    if (scr > 2u) scr = 2u;
-    U cw, ch, handle;
-    if (scr == 1u) {
-        cw = 960u;
-        ch = 540u;
-        handle = RD(VIEW_DISP_CTX + 16u);
-    } else {
-        U dimp = CALL1(VIEW_SCR_FN, 0u);
-        if (!dimp) { v->fail_stage = 3u; return 0u; }
-        cw = (U)HALF(dimp);
-        ch = (U)HALF(dimp + 2u);
-        handle = RD(VIEW_DISP_CTX + 4u);
+    /* The non-LCD layouts have different panel geometry. Let Nikon handle
+     * both the draw and the flush, including any transient screen ID. */
+    if (view_screen(v)!=0u) {
+        v->native_draws++;
+        v->fail_stage=7u;
+        return 0u;
     }
-    if (!handle || cw < 320u || cw > 1920u || ch < 240u || ch > 1280u) {
-        v->fail_stage = 3u;
+    U dimp=CALL1(VIEW_SCR_FN,0u);
+    if (!dimp) { v->fail_stage=3u; return 0u; }
+    U cw=HALF(dimp), ch=HALF(dimp+2u);
+    U handle=RD(VIEW_DISP_CTX+4u);
+    v->last_canvas=cw | (ch<<16);
+    if (!handle || cw!=720u || ch!=480u) {
+        v->native_draws++;
+        v->fail_stage=3u;
         return 0u;
     }
     U fb_addr = CALL1(VIEW_FB_FN, handle);
     v->last_fb = fb_addr;
-    if (!view_valid_va(fb_addr, cw * ch * 4u)) {
+    if (!view_valid_va(fb_addr, cw * ch * 4u) || BYTE(VIEW_SCR_ADDR)!=0u ||
+        RD(VIEW_DISP_CTX+4u)!=handle) {
         v->fail_stage = 4u;
         return 0u;
     }
@@ -566,29 +570,29 @@ U view_scope_render(struct view *v, U ctx) {
     }
     if (v->scope == 0u) {
         v->fail_stage = 0u;
-        CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+        CALL1(VIEW_FLUSH_FN, 0u);
         return 0u;
     }
     U entry = RD(HIST_DESC + 0x30u);
     if (!entry) {
         v->fail_stage = 5u;
-        if (v->mask) CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+        if (v->mask) CALL1(VIEW_FLUSH_FN, 0u);
         return 0u;
     }
-    U roff = entry + 0x0au + scr * 8u;
+    U roff = entry + 0x0au;
     U x0 = (U)HALF(roff);
     U y0 = (U)HALF(roff + 2u);
     U x1 = (U)HALF(roff + 4u);
     U y1 = (U)HALF(roff + 6u);
     if (x0 >= x1 || y0 >= y1 || x1 > cw || y1 > ch || (x1 - x0) < 64u || (y1 - y0) < 48u) {
         v->fail_stage = 5u;
-        if (v->mask) CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+        if (v->mask) CALL1(VIEW_FLUSH_FN, 0u);
         return 0u;
     }
     struct lv_plane pl;
-    if (!v->scratch || !view_find_plane(v, scr, &pl)) {
+    if (!v->scratch || !view_find_plane(v, &pl)) {
         v->fail_stage = 6u;
-        if (v->mask) CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+        if (v->mask) CALL1(VIEW_FLUSH_FN, 0u);
         return 0u;
     }
     v->fail_stage = 0u;
@@ -599,7 +603,7 @@ U view_scope_render(struct view *v, U ctx) {
     else if (v->scope == 3u) view_draw_parade(v, &pl, fb, cw, x0, y0, x1, y1);
     else if (v->scope == 4u) view_draw_false_color(&pl, fb, cw, x0, y0, x1, y1);
     view_border_box(fb, cw, x0, y0, x1, y1);
-    CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+    CALL1(VIEW_FLUSH_FN, 0u);
     return 1u;
 }
 
@@ -620,7 +624,12 @@ U view_exif_size(struct view *v, U context, U job) {
     struct crop_work *work=(struct crop_work *)(uintptr_t)v->crop_buf;
     U index=id==1u ? 0u : id-5u;
     U encoded=work->encoded[index];
-    return encoded && work->original[index]==size ? encoded : size;
+    if (encoded && work->original[index]==size) size=encoded;
+    if (id==1u) {
+        v->exif_main=size;
+        v->exif_count++;
+    }
+    return size;
 }
 
 /* The small DCF thumbnail must stay 160x120. Mask its native letterboxed
@@ -705,7 +714,7 @@ static void view_label(struct view *v,U mm10) {
     U entry=RD(FOCAL_DESC+0x30);
     if(entry!=0xc182bef8u) return;
     volatile uint8_t *show=(volatile uint8_t *)(uintptr_t)(entry+1);
-    if(v->focal && mm10 && mm10<=30000 && RD(entry+0x24)) {
+    if(BYTE(VIEW_SCR_ADDR)==0u && v->focal && mm10 && mm10<=30000 && RD(entry+0x24)) {
         if(!*show) {
             *show=1;
             v->owned=1;
@@ -716,21 +725,42 @@ static void view_label(struct view *v,U mm10) {
     }
 }
 
+/* The descriptor table is shared. Restore stock masks on a panel change,
+ * and reapply the saved LCD preferences on return. */
+static U view_layout(struct view *v) {
+    U screen=view_screen(v);
+    U pages=screen==0u ? v->pages : 4u;
+    if (v->layout_screen!=screen+1u) {
+        U focal=screen==0u && v->focal==2u ? 0xfffu : 0x111u;
+        for(U i=4;i<=36;i+=4) {
+            WR(HIST_DESC+i,pages*0x111u);
+            WR(FOCAL_DESC+i,focal);
+        }
+        v->layout_screen=screen+1u;
+        if (screen && v->owned) view_label(v,0u);
+    }
+    return pages;
+}
+
+U view_hist_allowed(struct view *v,U page) {
+    v->hist_calls++;
+    v->last_disp=page;
+    U pages=view_layout(v);
+    return page<4u && ((pages>>page)&1u);
+}
+
 void view_focal(struct view *v,U mm10) {
     v->updates++;
     v->last_mm10=mm10;
+    view_layout(v);
     view_label(v,mm10);
 }
 
 static void view_apply(struct view *v) {
     v->zebra=v->pattern ? v->pattern | ((v->level+1)<<8) : 0;
-    U pages=v->hist==0 ? 4 : v->hist==1 ? 12 : v->hist==2 ? 15 : 0;
-    v->pages=pages;
-    /* All nine native layout variants use three nibbles of DISP bits. */
-    for(U i=4;i<=36;i+=4) {
-        WR(HIST_DESC+i,pages*0x111u);
-        WR(FOCAL_DESC+i,v->focal==2 ? 0xfffu : 0x111u);
-    }
+    v->pages=v->hist==0 ? 4 : v->hist==1 ? 12 : v->hist==2 ? 15 : 0;
+    v->layout_screen=0;
+    view_layout(v);
     if(!v->focal && v->owned) view_label(v,0);
 }
 
@@ -804,5 +834,14 @@ static void view_export(struct view *v) {
     p[13]=v->last_fmt;
     p[14]=v->last_dim;
     p[15]=v->last_ya;
-    sound_io(v->log_path,PTR(p),64,1);
+    p[16]=v->seen_screens;
+    p[17]=v->native_draws;
+    p[18]=v->last_canvas;
+    p[19]=v->exif_main;
+    p[20]=v->exif_count;
+    struct crop_work *work=(struct crop_work *)(uintptr_t)v->crop_buf;
+    p[21]=work->original[0];
+    p[22]=work->encoded[0];
+    p[23]=v->mask;
+    sound_io(v->log_path,PTR(p),96,1);
 }

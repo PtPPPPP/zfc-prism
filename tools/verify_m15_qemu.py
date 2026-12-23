@@ -172,9 +172,11 @@ def main():
     assert cfg[2] == (1 | (2 << 8) | (2 << 16))  # pattern=1, level=2, hist=2
     assert cfg[3] == (0xa55a5aa5 ^ cfg[1] ^ (((cfg[2] << 7) | (cfg[2] >> 25)) & 0xffffffff))
     vlog_raw = fs.read_file("ZFC", "VIEWLOG.BIN")
-    assert len(vlog_raw) == 64
-    vlog = struct.unpack("<16I", vlog_raw)
+    assert len(vlog_raw) == 96
+    vlog = struct.unpack("<24I", vlog_raw)
     assert vlog[0] == 0x32574556 and vlog[2] == 505 and vlog[7] == 15
+    assert vlog[19] == (5568 | (2048 << 16)) and vlog[20] >= 2
+    assert vlog[21:24] == (5568 | (3712 << 16), 5568 | (2048 << 16), 1)
     dev = (s.out / "devices.log").read_text(errors="replace")
     assert "Z30_LAB_UNMODELED" not in dev and "Z30_COPY_REJECT" not in dev
     result = dict(
