@@ -103,12 +103,12 @@ def _write_nested(fs, parent: str, child: str, filename: str, payload: bytes) ->
     fs.path.write_bytes(fs.data)
 
 
-def main():
-    blob = (OUT / "WL.PAT").read_bytes()
-    info = json.loads((OUT / "static.json").read_text())
+def main(out=OUT, *, capture=None):
+    blob = (out / "WL.PAT").read_bytes()
+    info = json.loads((out / "static.json").read_text())
     assert sha256(blob).hexdigest() == info["sha256"]
 
-    work = Path(tempfile.mkdtemp(prefix="m16-", dir=ROOT.parent / "zfc-qemu/.local"))
+    work = Path(tempfile.mkdtemp(prefix=out.name+"-", dir=ROOT.parent / "zfc-qemu/.local"))
     disk = work / "boot.img"
     ui._create_mbr_fat32_image(disk, "ZFC", "WL.PAT", blob)
     fs = ui.Fat32Disk(disk)
@@ -147,7 +147,7 @@ def main():
 
     try:
         s.run_to(ui.INIT_SLEEP_PC, seconds=90)
-        cell, base = ui.wait_for_autonomous_load(s, ui.ZfcLoaderConfig(), label="m16", max_polls=80)
+        cell, base = ui.wait_for_autonomous_load(s, ui.ZfcLoaderConfig(), label=out.name, max_polls=80)
         assert cell == 1
         menu = base + info["offsets"]["menu_box"]
         fx_state = base + info["fx"]["fx_state"]
@@ -246,6 +246,8 @@ def main():
         assert read(fx_state + 32) == 1
         assert read(fx_state + 36) == 1
 
+        if capture:
+            capture.exercise(s, info, base, read, key, frame)
         # Back to Root -> Status page
         key(ui.KEY_LEFT)
         for _ in range(4):
@@ -282,7 +284,13 @@ def main():
             {"name": "zh_menu_glyphs_and_fxcfg_persist", "passed": True},
         ],
     }
-    (OUT / "qemu.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if capture:
+        summary.update(capture.verify(fs))
+        summary["scenarios"].extend([
+            {"name": "capture_menu_and_movie_records", "passed": True},
+            {"name": "capture_cold_restore", "passed": summary["cold_restore"]},
+        ])
+    (out / "qemu.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 
 

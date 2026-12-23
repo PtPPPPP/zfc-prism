@@ -3,6 +3,7 @@
 This repository contains original code under [GNU GPL v3](LICENSE) and files ported/adapted from upstream open-source and community-licensed projects for Nikon EXPEED 6 cameras. Each ported file preserves its original SPDX identifier and copyright notice.
 
 ## Upstream License Texts
+- [`licenses/Z30-MIT.txt`](licenses/Z30-MIT.txt) — MIT License, Copyright (c) 2026 Wonder Lantern Z30 contributors. See the per-file exceptions below.
 - [`licenses/Wonder-Lantern.txt`](licenses/Wonder-Lantern.txt) — Wonder Lantern Community License (`LicenseRef-Wonder-Lantern-Community`): free to use, study, modify, and redistribute free of charge; public derivatives must provide source under the same license; copyright notices must be preserved.
 - [`licenses/Z5-Extensions-MIT.txt`](licenses/Z5-Extensions-MIT.txt) — MIT License (`wonder-lantern-z5`, Copyright (c) 2026 Z5 Extensions contributors).
 - [`licenses/Z30-Direct-ISP-Tool-MIT.txt`](licenses/Z30-Direct-ISP-Tool-MIT.txt) — MIT License (`Miku-Z/z30-direct-isp-tool`, Copyright (c) 2026 Mikuder).
@@ -11,6 +12,10 @@ This repository contains original code under [GNU GPL v3](LICENSE) and files por
 
 | Local Path | Upstream Source | License / SPDX |
 | --- | --- | --- |
+| `src/zfc_prism/loader/capture_native.py` | `features/video/rotation.py`, `features/connect/mtp_fast.py` | `MIT` |
+| `src/zfc_prism/loader/capture_af.py` | `features/photo/af_frame_colour.py`, `features/photo/af_frame_colour_ui.py` | `LicenseRef-Wonder-Lantern-Community` |
+| `src/zfc_prism/loader/capture_options.py` | `features/video/bitrate.py`, `features/nef/menu.py` (MIT), `features/video/bitrate_ui.py`, `features/photo/af_frame_colour_ui.py`, `features/liveview/red_night.py` (Community) | `LicenseRef-Wonder-Lantern-Community` with MIT attribution |
+| `src/media/capture_options.h` | `features/liveview/red_night.py`, `features/liveview/red_night_ui.py` | `LicenseRef-Wonder-Lantern-Community` |
 | `src/zfc_prism/host/soft_focus.py` | `src/z30_extensions/host/soft_focus.py` (algorithm from Z5 `soft_focus/soft_core.h`) | `LicenseRef-Wonder-Lantern-Community` |
 | `src/zfc_prism/host/film_grain.py` | `src/z30_extensions/host/film_grain.py` (algorithm from Z5 `FILM` A52, MIT) | `LicenseRef-Wonder-Lantern-Community` / `MIT` |
 | `src/zfc_prism/host/date_stamp.py` | `src/z30_extensions/host/date_stamp.py` (with inline `rgb_to_ycbcr_int`) | `LicenseRef-Wonder-Lantern-Community` |

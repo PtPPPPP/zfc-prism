@@ -202,6 +202,9 @@ def install_menu_framework(
         root_ids = (*root_ids, 0x2421)
     if fx:
         root_ids = (*root_ids, 0x2429)
+    capture = "capture_tick" in menu_symbols
+    if capture:
+        root_ids = (*root_ids, 0x2446)
     rows = len(root_ids)
     menu_box = plan.alloc(bytes(1536 if fx else 1216 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
@@ -416,6 +419,21 @@ def install_menu_framework(
                                    np3_disp, (1 << 16) | 1, ext_extra)
             plan.put(menu_box + 1324 + i * 4, struct.pack("<I", meta))
         plan.put(menu_box + 1348, struct.pack("<I", np3_geom))
+    if capture:
+        from .capture_options import LABELS, PAGE_OFFSET
+        assert len(str_ptrs) == 133
+        for en, zh in LABELS:
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+        layout = _make_leaf_layout(plan, im, "capture_layout", 273, 0x244E)
+        geom = _make_geom(plan, "capture", visible=7, label_x1=398, val_x0=408)
+        events = plan.alloc(struct.pack("<7I", *([page_ev]*7)), name="capture_events")
+        for i, flags in enumerate((0x1209, 0x3009)):
+            ctrls = _make_controls(plan, f"capture_c{i}", tuple(range(0x2447, 0x244E)),
+                                   ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
+            meta = _make_page_meta(plan, f"capture_m{i}", leaf_flags, geom, layout, ctrls,
+                                   events, 0x70007, ext_extra)
+            plan.put(menu_box + PAGE_OFFSET + 44 + i*4, struct.pack("<I", meta))
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address
@@ -454,7 +472,7 @@ def install_menu_framework(
     asm_lines.append(invoke(mf["zfc_menu_init"]))
     # Assign our shared vtable (+16 = +4 words) to all four extension page objects.
     asm_lines.append(constant("r1", vtable))
-    for page_off in (240, 288, 336, 384) + ((512,) if sound else ()) + ((832,) if view else ()) + ((1216, 1280) if fx else ()):
+    for page_off in (240, 288, 336, 384) + ((512,) if sound else ()) + ((832,) if view else ()) + ((1216, 1280) if fx else ()) + ((PAGE_OFFSET,) if capture else ()):
         asm_lines.append(f"{constant('r0', page_off + 16)} str r1, [r4, r0];")
     # Apply RAM metadata patches (Photo Shooting direct row & 8th menu tab) after menu_box is ready.
     for addr, val in all_ram_writes:
@@ -681,6 +699,7 @@ def install_menu_framework(
             status=ml.STATUS_PAGE,
             **({"sound": 962} if sound else {}),
             **({"view": 963} if view else {}),
+            **({"capture": 966} if capture else {}),
             **({"fx": 964, "np3": 965} if fx else {}),
         ),
         photo_direct_installed=install_photo_direct,

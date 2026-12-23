@@ -96,6 +96,9 @@ typedef uint32_t U;
 #include "view_assist.h"
 #ifdef M16
 #define FX_DECLS_ONLY
+#ifdef CAPTURE_OPTIONS
+#include "capture_options.h"
+#endif
 #include "photo_fx.h"
 #define FX_PAGE        964u
 #define NP3_PAGE       965u
@@ -197,6 +200,10 @@ struct zfc_menu_box {
     U np3_picker_geom;
     U np3_picker_count;
     U np3_picker_slots[17];
+#ifdef CAPTURE_OPTIONS
+    U cap_page[11], cap_meta[2];
+    struct capture cap;
+#endif
 #endif
 #endif
 #endif
@@ -226,6 +233,10 @@ _Static_assert(offsetof(struct zfc_menu_box,np3_page)==1280,"np3 page");
 _Static_assert(offsetof(struct zfc_menu_box,np3_meta)==1324,"np3 metadata");
 _Static_assert(offsetof(struct zfc_menu_box,fx_state_ptr)==1332,"fx_state_ptr");
 _Static_assert(sizeof(struct zfc_menu_box)<=1536,"menu box m16");
+#ifdef CAPTURE_OPTIONS
+_Static_assert(offsetof(struct zfc_menu_box,cap_page)==1424,"capture page");
+_Static_assert(offsetof(struct zfc_menu_box,cap)==1476,"capture state");
+#endif
 #endif
 #endif
 #else
@@ -330,6 +341,9 @@ static void sync_page_metas(struct zfc_menu_box *m, int zh) {
 #ifdef M16
     m->fx_page[10]=m->fx_meta[zh];
     m->np3_page[10]=m->np3_meta[zh];
+#ifdef CAPTURE_OPTIONS
+    m->cap_page[10]=m->cap_meta[zh];
+#endif
 #endif
 #endif
 #endif
@@ -567,6 +581,22 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         struct fx_state *fxr = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
         if (fxr && !fxr->saved) put_pair(m,m->value_slots[4],S_UNSAVED,zh);
         else put_ascii_auto(m->value_slots[4],(const char *)(uintptr_t)str_ptr(m,S_DASH),zh);
+#ifdef CAPTURE_OPTIONS
+        put_pair(m,m->label_slots[5],CAP_LABEL,zh);
+        if (!m->cap.saved) put_pair(m,m->value_slots[5],S_UNSAVED,zh);
+        else put_ascii_auto(m->value_slots[5],(const char *)(uintptr_t)str_ptr(m,S_DASH),zh);
+    } else if (page_idx==CAP_PAGE) {
+        put_pair(m,CAP_TITLE,CAP_LABEL,zh);
+        for (U i=0;i<7;i++) {
+            U v=m->cap.choice[i], label=v ? S_ON : S_OFF;
+            if (i==0) label=CAP_LABEL+16+2*v;
+            if (i==1) label=CAP_LABEL+22+2*v;
+            if (i==3) label=v ? CAP_LABEL+24+2*v : CAP_LABEL+16;
+            if (i==4 && v) label=CAP_LABEL+28+2*v;
+            put_pair(m,m->label_slots[i],CAP_LABEL+2+2*i,zh);
+            put_pair(m,m->value_slots[i],label,zh);
+        }
+#endif
     } else if(page_idx==FX_PAGE) {
         fx_rows(m,zh);
     } else if(page_idx==NP3_PAGE) {
@@ -709,6 +739,11 @@ void zfc_menu_init(struct zfc_menu_box *m) {
     m->fx_page[0] = (FX_PAGE << 16) | 2u;
     MEMCPY_ARM(PTR(m->np3_page), PTR(m->lut_page), 44u);
     m->np3_page[0] = (NP3_PAGE << 16) | 2u;
+#ifdef CAPTURE_OPTIONS
+    MEMCPY_ARM(PTR(m->cap_page), PTR(m->status_page), 44u);
+    m->cap_page[0]=(CAP_PAGE<<16)|2u;
+    capture_load(&m->cap);
+#endif
     struct fx_state *fxi = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
     fx_cfg_load(fxi);
     U ncnt = 0u;
@@ -753,6 +788,9 @@ U zfc_menu_get_page(struct zfc_menu_box *m, U grp, U idx) {
 #ifdef M16
     if(idx==FX_PAGE) return PTR(m->fx_page);
     if(idx==NP3_PAGE) return PTR(m->np3_page);
+#ifdef CAPTURE_OPTIONS
+    if(idx==CAP_PAGE) return PTR(m->cap_page);
+#endif
 #endif
 #endif
 #endif
@@ -771,6 +809,9 @@ U zfc_menu_is_owned(struct zfc_menu_box *m, U page_obj) {
     if(page_obj==PTR(m->view_page)) return 1;
 #ifdef M16
     if(page_obj==PTR(m->fx_page) || page_obj==PTR(m->np3_page)) return 1;
+#ifdef CAPTURE_OPTIONS
+    if(page_obj==PTR(m->cap_page)) return 1;
+#endif
 #endif
 #endif
 #endif
@@ -876,6 +917,9 @@ void zfc_menu_render(struct zfc_menu_box *m, U page_obj) {
 #ifdef M16
     if(page_idx==FX_PAGE) { title_id=FX_TITLE_ID; title_slot=FX_TITLE; }
     if(page_idx==NP3_PAGE) { title_id=NP3_TITLE_ID; title_slot=NP3_TITLE; }
+#ifdef CAPTURE_OPTIONS
+    if(page_idx==CAP_PAGE) { title_id=0x244eu; title_slot=CAP_TITLE; }
+#endif
 #endif
 #endif
 #endif
@@ -948,6 +992,11 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
         } else if(row==4) {
             reset_page_top(m->fx_page);
             open_ext_page(m,FX_PAGE,m->fx_page,FX_ID_BASE);
+#ifdef CAPTURE_OPTIONS
+        } else if(row==5) {
+            reset_page_top(m->cap_page);
+            open_ext_page(m,CAP_PAGE,m->cap_page,CAP_FIRST);
+#endif
 #endif
 #endif
         }
@@ -958,6 +1007,11 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     } else if(page_idx==VIEW_PAGE && row<6) {
         view_action(&m->view,row);
         open_ext_page(m,VIEW_PAGE,m->view_page,0x2422+row);
+#ifdef CAPTURE_OPTIONS
+    } else if(page_idx==CAP_PAGE && row<7) {
+        capture_action(&m->cap,row);
+        open_ext_page(m,CAP_PAGE,m->cap_page,CAP_FIRST+row);
+#endif
 #ifdef M16
     } else if(page_idx==FX_PAGE && row<7) {
         struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
@@ -967,7 +1021,12 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             else if (row == 2u) fxa->grain_style = (fxa->grain_style + 1u) % 3u;
             else if (row == 3u) fxa->grain_strength = (fxa->grain_strength % 6u) + 1u;
             else if (row == 4u) fxa->grain_nef = fxa->grain_nef ? 0u : 1u;
+#ifdef CAPTURE_OPTIONS
+            /* Keep GCC from lowering the enlarged function to __aeabi_uidivmod. */
+            else if (row == 5u) fxa->stamp_mode = fxa->stamp_mode >= 5u ? 0u : fxa->stamp_mode + 1u;
+#else
             else if (row == 5u) fxa->stamp_mode = (fxa->stamp_mode + 1u) % 6u;
+#endif
             else if (row == 6u) fxa->stamp_style = (fxa->stamp_style + 1u) & 7u;
             fx_cfg_save(fxa);
         }

@@ -185,11 +185,16 @@ def install_view(plan, state, funcs):
     """)
 
     # Wrap LiveView synchronous OSD commit on LCD & EVF (replaces dead 0x1032A56C).
+    tick = ""
+    if "capture_tick" in funcs:
+        from .capture_options import STATE_OFFSET
+        tick = constant("r0", state - 896 + STATE_OFFSET) + invoke(funcs["capture_tick"])
     hook(0x1032402E, "osd_commit", f"""
         push {{r4,lr}};
         bl inner;
         push {{r0,r1}};
         {constant('r0',state)} {invoke(funcs['view_mask_overlay'])}
+        {tick}
         pop {{r0,r1}};
         pop {{r4,pc}};
     inner:

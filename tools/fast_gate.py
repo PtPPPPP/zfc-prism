@@ -2,6 +2,7 @@
 
 Avoids redundant full-suite pytest, repeated MMU checks, and unrequested review ZIPs.
 Usage:
+    python3 tools/fast_gate.py batch1
     python3 tools/fast_gate.py m11
     python3 tools/fast_gate.py m10
     python3 tools/fast_gate.py combo
@@ -24,6 +25,13 @@ PROFILES = {
         "qemu": ["/usr/bin/python3", "tools/verify_m14_shot_qemu.py"],
         "static_json": "outputs/phase4/m14/static.json",
         "qemu_json": "outputs/phase4/m14/shot.json",
+    },
+    "batch1": {
+        "build": ["/usr/bin/python3", "tools/build_batch1.py"],
+        "pytest": ["tests/test_batch1.py", "tests/test_m16.py", "tests/test_m15.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_batch1_qemu.py"],
+        "static_json": "outputs/phase4/batch1/static.json",
+        "qemu_json": "outputs/phase4/batch1/qemu.json",
     },
     "m16": {
         "build": ["/usr/bin/python3", "tools/build_m16.py"],
@@ -88,14 +96,15 @@ def main() -> int:
     env["PATH"] = f"{ROOT.parent / 'zfc-qemu/.local/photo-toolchain/usr/bin'}:{ROOT / '.venv/bin'}:{env.get('PATH', '')}"
     env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'tools'}:{ROOT / '.venv/lib/python3.12/site-packages'}:/usr/lib/python3/dist-packages"
 
-    def run(step: str, cmd: list[str]) -> None:
+    def run(step: str, cmd: list[str]) -> str:
         res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
         if res.returncode != 0:
-            print(json.dumps({"target": args.target, "failed_step": step, "rc": res.returncode, "stderr": res.stderr[-1500:], "stdout": res.stdout[-1500:]}, indent=2))
+            print(json.dumps({"target": args.target, "failed_step": step, "rc": res.returncode, "stderr": res.stderr[-4000:], "stdout": res.stdout[-1500:]}, indent=2))
             raise SystemExit(res.returncode)
+        return res.stdout.strip()
 
     run("L1_build", prof["build"])
-    run("L2_pytest", ["/usr/bin/python3", "-m", "pytest", "-q", *prof["pytest"]])
+    l2 = run("L2_pytest", ["/usr/bin/python3", "-m", "pytest", "-q", *prof["pytest"]])
     if not args.skip_qemu:
         run("L3_qemu", prof["qemu"])
 
@@ -106,10 +115,15 @@ def main() -> int:
         "bytes": static_info["bytes"],
         "sha256": static_info["sha256"],
         "l2_tests": prof["pytest"],
+        "l2_result": l2.splitlines()[-1],
         "l3_ran": not args.skip_qemu,
     }
     if not args.skip_qemu and (ROOT / prof["qemu_json"]).exists():
         q = json.loads((ROOT / prof["qemu_json"]).read_text())
+        if args.target == "batch1":
+            assert q["passed"] and q["sha256"] == static_info["sha256"]
+            assert q["bytes"] == static_info["bytes"] and q["cold_restore"]
+            out.update(unmodeled=q["unmodeled"], copy_reject=q["copy_reject"])
         out["qemu_scenarios"] = len(q.get("scenarios", []))
     print(json.dumps(out, indent=2))
     return 0

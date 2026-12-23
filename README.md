@@ -31,6 +31,8 @@
 | [连续拍摄](docs/troubleshooting/003-pool-return.md) | **真机双拍** | 8108 使用池 8，8109 使用池 16，处理耗时分别为 2.351 秒和 1.823 秒。长序列稳定性待测。 |
 | [机内换档](docs/troubleshooting/004-lut-keys.md) | **真机操作** | 在「扩展功能 → 照片色彩」切换八档，00 恢复原色。取景开关可独立切换。 |
 | [实时取景调色](docs/M12-HANDOFF.md) | 机身采样与离线标定 | 已根据机身记录拟合 3×3 矩阵和 33 点饱和度曲线。新版已装卡，取景色彩与成片的一致性待实测。 |
+| [照片效果与 NP3](docs/M16-BATCH2.md) | 离线仿真 | LUT 强度、柔焦、颗粒、日期和创意色彩。M16 已装卡，待实测。 |
+| [拍摄选项](docs/BATCH1-CAPTURE.md) | 离线仿真 | 视频码率、慢动作、旋转元数据、NEF 压缩、LCD 红光、MTP 文件列表和对焦框颜色。默认保持原设置。 |
 | [录像运动数据](docs/PHASE3-MEDIA.md) | 离线仿真 | G1 记录带时间戳的六轴模拟样本。电脑端可转换为 JSONL 并封装进 MOV，供 Gyroflow 使用。传感器轴向、比例系数和视频同步仍待真机校准。 |
 
 ## 扩展怎么加载
@@ -112,7 +114,7 @@ python -m zfc_prism analyze-nor --nor outputs/diag/NORBOOT.BIN --diag outputs/di
 - **照片与录像** · [媒体实验记录](docs/PHASE3-MEDIA.md) · [LUT 预览工具](tools/preview_lut.py) · [六轴数据转换](tools/gyro_to_jsonl.py) · [MOV 封装](tools/embed_gyro.py)
 - **模拟器** · [复现三语菜单回归](integrations/zfc-qemu/README.md) · [移植说明](docs/QEMU-PORTING-PLAN.md)
 - **固件研究** · [C 1.81 地址与符号表](docs/ZFC-C181-ADDRESS-MAP.md) · [NOR 引导区只读研究](docs/SAPP-RECOVERY-PLAN.md)
-- **项目进度** · [路线图](docs/ROADMAP.md) · [开发交接记录](HANDOFF.md)
+- **项目进度** · [路线图](docs/ROADMAP.md) · [当前开发交接](docs/CODEX-HANDOFF.md) · [早期记录](HANDOFF.md)
 
 ## 开发复盘与提速策略（对照 Wonder Lantern Z30）
 
