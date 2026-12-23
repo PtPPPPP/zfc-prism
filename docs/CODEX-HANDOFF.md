@@ -1,10 +1,12 @@
-# Nikon Z fc C 1.81 · M15 首包待实测
+# Nikon Z fc C 1.81 · M15.2d 已装卡待实测
 
 Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc-prism-main`.
 
-## M15 · 2026-12-22 已装卡，待实机验证
-- [四阶段路线](ROADMAP.md) · [首包功能、地址、上机步骤与日志字段](M15-VIEW.md)。下次先读卡上 WL.LOG、VIEWLOG.BIN 和用户反馈。
-- fast_gate.py m15 通过。141632 B，SHA-256 `dd1dfb41479feea56061e057b915a8e2d89f48ba98e510e7f17eab30622e3566`。M14.1 旧包为 WL.18P。
+## M15.2d · 2026-12-23 已装卡，待验证 EXIF 与缩略图
+- [实机证据与上机步骤](M15-VIEW.md) · M15.1 焦距和直方图叠加、M15.2b RGB 已通过。M15.2c 的 102Z_FC_/DSC_8142..8145 主图和两级预览均已裁切，EXIF 与 160×120 缩略图仍为原构图。无新 VIEWLOG.BIN。
+- M15.2d 同步 0x102D2AD8、0x102D2AF6 的 EXIF 尺寸并为缩略图加边。定向 2 项与一次 QEMU 通过。195752 B，SHA-256 `d16176a219a74d4133d2f23eafb097e0076aa6d7b78ccf9c5b0d3ae659cd614b`。旧包 WL.24P。
+- 下次按 DCIM 目录和时间定位新照片，核对 JPEG SOF、EXIF、缩略图与机内回放。卡上存在重名照片。
+- [双工作区分工](PARALLEL.md) · Codex 用 zfc-prism-main，Antigravity 用 zfc-prism-agy。由主目录合并并写卡。
 
 ## M14.1 · 普通拍照触发修复，用户已确认实机生效
 - DSC_8129–8131 电子前帘且静音关闭，旧版会拦截。有效 WAV 现支持普通和静音照片。拍完重进声音页导出 SNDDIAG.BIN，见 [字段说明](M14-SHUTTER.md)。
@@ -26,17 +28,16 @@ Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc
     - `LUTCFG.BIN`: `active_slot=8`, `lv_enable=1` (user's live slot — preserve on card!).
 - **UI shipped**: 8th left tab `扩展功能`/`Extensions` (`ROOT_PAGE=955`), `照片色彩` (`960`), `色彩预设` (`961`), `状态` (`974`), `照片拍摄菜单` row 34 direct link (`0x23F3`, flags `0x300d`/`0x120d`), clean Firmware Version page (no `LT` row), `0x3D07` exit clamp to `4` + `last_ext_cell` reopen remember.
 
-## 2. Implemented scope: Phase 2 — Custom Electronic Shutter Sound (`shutter-sound`, M14)
-- Add `快门声音` / `Shutter Sound` page under `扩展功能` (reuse `menu_framework.py` + `zfc_menu.c`).
-- Scope (mirror `WonderLantern/wonder-lantern-z30`: `src/z30_extensions/features/sound/{shutter_sound,audio}.py`, `docs/shutter-sound.md`):
-  - Load `A:\ZFC\SHUTTER.WAV` and `A:\ZFC\SHUTTER\1..4.WAV` (8 kHz mono 16-bit → 48 kHz stereo PCM).
-  - Menu controls: sound slot selector (`OFF`/default/`1..4`), volume `25%–200%`, preview/play test, reload from card, persist config (strict 8.3 name, e.g. `SNDCFG.BIN`).
-  - Silent-shot priority + clean fallback to stock shutter sound on missing/bad WAV.
-- **Verified Z fc C 1.81 ROM starting anchors** (from `eg1985_018100.bi`, `BASE=0x10020000`):
-  - Audio queue ID `0x04180022`: `0x1006BD5C` (table/ref `0x1110651C`).
-  - Silent shot trigger `0x04190001`: `0x1007277C`.
-  - PCM format tag `0x01010502`: `0x11F00C7E`, `0x11F038BB` (plus `0x11F8696A`, `0x11F895A7`).
-- **Menu allocation notes**: free control IDs `0x241B..0x2420` (unused across stock pages); free page IDs `962..973`. Keep `put_ascii_auto()`, `lbl_wide_mask`/`val_wide_mask`, unique leaf `title_id` per page, and `no_jump_tables=True` (zero `.rodata` in `zfc_menu.c`).
+## 2. EXPEED 6 Hardware Constraints & Revised Roadmap (M15–M19)
+- **Full roadmap**: [ROADMAP.md](ROADMAP.md). Build every new feature against the actual hardware engine:
+  - **CPU ceiling**: dual-core `CA7` (`0x105B6996`), `SMP T-Kernel 1.00.01`, `CP10/11` VFP/NEON disabled at `0x10035724` (76 B switch frame). Real-HW 20.7 MP scalar 65³ LUT = `2.03 s` (~10 Mpx/s). **No CPU per-pixel loops for 30/60fps video or liveview.**
+  - **GPU / Liveview**: `GEVG_GP/PPF/PSC` (OpenVG 1.1 / GLES) + cached preview alias `0x34000000 -> 0xCEA00000` (100 MiB). Use for **M15.2** true RGB histogram, Waveform, False Color, XPAN masks, and **M16** `Fn+Dial` floating bar.
+  - **ISP / Video color**: dual `MIPU_0/1` (0-CPU 3×3 CMAT + 412B Gamma + 516B Tone + 36B Hue/Sat). Extend to **M18** video (Flat-Pro / pseudo N-Log / film curves, 0 frame drops).
+  - **Pools / RAM (2 GiB, MMU `0x10030000`)**: config-2 table `0x11687144` = `1,056.9 MiB` (`Pool 0 = 812.06 MiB` cached = 163×4.98 MiB; `Pool 8/9 = 118.27 MiB` each). **M17** targets `Pool 0` for Pre-Release Capture (0.5–1 s ring buffer) + crop/watermark/NEF.
+  - **Video / IMU**: `H264` table `0x10717144` (max 144/120 Mbps, no H.265/10-bit); `1800s` & `180000 ms @ 0x102A0470` limits; TDK `ICM-42605` 6-axis IMU (gyro + FIFO unused by stock) for **M18** Gyroflow `meta/gyrf` + `[eVR]` (`0x102436C1`).
+  - **M19 (independent research)**: `IIP` hardware filters (20.7 MP in tens of ms), `BCM4345C0` 5GHz/`PTPIP`, in-body eVR.
+- **Hard non-goals**: no CPU real-time video 3D LUT, no 10-bit/H.265, no mechanical IBIS, no custom microcode for `A926`/`DSP_0..2`/`TL4_0..1`.
+- **Menu notes**: free IDs above `0x2426`, free pages `964..973`. Keep `put_ascii_auto()`, `lbl_wide_mask`/`val_wide_mask`, unique leaf `title_id`, and `no_jump_tables=True` (zero `.rodata` in `zfc_menu.c`).
 
 ## 3. Fast-Execution & Lean-Verification Rules (No Over-Defensiveness)
 - **Only 2 hard prohibitions**:

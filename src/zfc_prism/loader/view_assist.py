@@ -4,12 +4,15 @@ import struct
 from ..assembly import assemble, constant, invoke, jump
 
 SITES = {
+    0x102D2AD8: "127e0830c968062a",      # EXIF PixelXDimension
+    0x102D2AF6: "127e0830c968062a05d0",  # EXIF PixelYDimension
     0x10329B22: "00200190029003903b20",          # mm label updater
     0x101765D4: "04460bf0ff00ecf72afe",          # effective highlight pattern
     0x101766FE: "074611980024c0b2ecf794fd",      # highlight availability
     0x1044739E: "1a49b9f1000f4ff00006c0b2",      # highlight request
     0x10447F4C: "8d4810b5002490f89201022812d1",  # histogram producer
     0x1036DA14: "d54c90f89201022803d1",          # histogram widget
+    0x10323556: "2de9ff5fdff848900646134d",      # histogram renderer
 }
 
 
@@ -28,6 +31,43 @@ def install_view(plan, state, funcs):
     for offset, filename in ((0, "VIEWCFG.BIN"), (4, "VIEWLOG.BIN")):
         ptr = plan.alloc(("A:\\ZFC\\" + filename).encode("ascii") + bytes(1))
         plan.put(state+offset, struct.pack("<I", ptr))
+
+    scratch = plan.alloc(bytes(8192 + 63), name="view_scratch")
+    plan.put(state + 68, struct.pack("<I", scratch))
+
+    crop_buf = plan.alloc(bytes(256), name="view_crop_buf")
+    plan.put(state + 104, struct.pack("<I", crop_buf))
+    thumb_buf = plan.alloc(bytes(38400 + 63), name="view_thumb_nv16")
+    plan.put(state + 112, struct.pack("<I", thumb_buf))
+    for site, name, shift in ((0x102D2AD8, "width", "uxth r1,r0;"),
+                              (0x102D2AF6, "height", "lsrs r1,r0,#16;")):
+        hook(site, "exif_"+name, f"""
+            push {{r4,lr}}; add.w r4,r0,#8;
+            {constant('r0',state)} {invoke(funcs['view_exif_size'])}
+            {shift} strh r1,[r4]; mov r0,r4; pop {{r4,pc}};
+        """)
+
+    m9_info = plan.features.get("m9")
+    if m9_info and "post_bind_ptr" in m9_info:
+        plan.put(m9_info["post_bind_ptr"], struct.pack("<I", funcs["view_crop_jpeg"] | 1))
+        plan.put(m9_info["post_bind_arg"], struct.pack("<I", state))
+
+    hook(0x10323556, "hist_draw", f"""
+        push {{r0-r3,r12,lr}};
+        mov r1,r0; {constant('r0',state)}
+        {invoke(funcs['view_scope_render'])}
+        cmp r0,#0; bne handled;
+        pop {{r0-r3,r12,lr}};
+        push.w {{r0-r12,lr}};
+        {constant('r9',0x107439d0)}
+        mov r6,r0;
+        {constant('r5',0xc1825b01)}
+        {resume(0x10323562)}
+    handled:
+        pop {{r0-r3,r12,lr}};
+        movs r0,#1;
+        bx lr;
+    """)
 
     hook(0x10329B22, "mm", f"""
         movs r0,#0; str r0,[sp,#4]; str r0,[sp,#8]; str r0,[sp,#12];

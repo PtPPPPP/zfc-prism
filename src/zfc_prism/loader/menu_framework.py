@@ -200,7 +200,7 @@ def install_menu_framework(
     if view:
         root_ids = (*root_ids, 0x2421)
     rows = len(root_ids)
-    menu_box = plan.alloc(bytes(1088 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
+    menu_box = plan.alloc(bytes(1152 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
     mf = {k: menu_cpu + v for k, v in menu_symbols.items()}
 
@@ -360,17 +360,22 @@ def install_menu_framework(
         for en, zh in (("View Assist", "取景显示"), ("Focal length", "焦距显示"),
                        ("Photo highlights", "照片高光显示"), ("Brightness", "亮度"),
                        ("Histogram DISP", "直方图 DISP"), ("All", "全部"),
-                       ("Normal", "标准"), ("+ Horizon", "+ 水平")):
+                       ("Normal", "标准"), ("+ Horizon", "+ 水平"),
+                       ("Scope mode", "直方图模式"), ("Aspect mask", "画幅比例"),
+                       ("RGB", "RGB"), ("Waveform", "波形图"),
+                       ("Parade", "分量"), ("False Color", "曝光色"),
+                       ("XPAN", "XPAN"), ("2.35:1", "2.35:1"),
+                       ("16:9", "16:9"), ("1:1", "1:1")):
             str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
-        layout = _make_leaf_layout(plan, im, "view_layout", 270, 0x2426)
-        geom = _make_geom(plan, "view", visible=4, label_x1=380, val_x0=390)
-        disp = plan.alloc(struct.pack("<4I", *([page_ev]*4)), name="view_events")
+        layout = _make_leaf_layout(plan, im, "view_layout", 270, 0x2428)
+        geom = _make_geom(plan, "view", visible=6, label_x1=380, val_x0=390)
+        disp = plan.alloc(struct.pack("<6I", *([page_ev]*6)), name="view_events")
         for i, flags in enumerate((0x1209, 0x3009)):
-            ctrls = _make_controls(plan, f"view_c{i}", tuple(range(0x2422, 0x2426)),
+            ctrls = _make_controls(plan, f"view_c{i}", tuple(range(0x2422, 0x2428)),
                                    ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
             meta = _make_page_meta(plan, f"view_m{i}", leaf_flags, geom, layout, ctrls,
-                                   disp, 0x40004, ext_extra)
+                                   disp, 0x60006, ext_extra)
             plan.put(menu_box + 876 + i*4, struct.pack("<I", meta))
         from .view_assist import install_view
         install_view(plan, menu_box + 896, mf)

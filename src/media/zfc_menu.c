@@ -323,6 +323,8 @@ static void view_rows(struct zfc_menu_box *m,int zh) {
     struct view *v=&m->view;
     put_pair(m,VIEW_TITLE,S_VIEW,zh);
     for(U i=0;i<4;i++) put_pair(m,m->label_slots[i],S_VIEW+2+2*i,zh);
+    put_pair(m,m->label_slots[4],S_SCOPE,zh);
+    put_pair(m,m->label_slots[5],S_MASK,zh);
     put_pair(m,m->value_slots[0],v->focal==2?S_ALL:v->focal?S_ON:S_OFF,zh);
     if(v->pattern) {
         fmt_u32(m->text_buf,v->pattern);
@@ -333,6 +335,10 @@ static void view_rows(struct zfc_menu_box *m,int zh) {
     put_ascii_auto(m->value_slots[2],m->text_buf,zh);
     U mode=v->hist==0?S_NATIVE:v->hist==1?S_NATIVE+2:v->hist==2?S_ALL:S_OFF;
     put_pair(m,m->value_slots[3],mode,zh);
+    U scope_s=v->scope==0?S_NATIVE:v->scope==1?S_RGB:v->scope==2?S_WAVE:v->scope==3?S_PARADE:S_FCOLOR;
+    put_pair(m,m->value_slots[4],scope_s,zh);
+    U mask_s=v->mask==0?S_OFF:v->mask==1?S_XPAN:v->mask==2?S_CINE:v->mask==3?S_WIDE:S_SQUARE;
+    put_pair(m,m->value_slots[5],mask_s,zh);
 }
 #endif
 
@@ -592,7 +598,7 @@ void zfc_menu_render(struct zfc_menu_box *m, U page_obj) {
 #ifdef M14
     if(page_idx==SOUND_PAGE) { title_id=0x2420; title_slot=SOUND_TITLE; }
 #ifdef M15
-    if(page_idx==VIEW_PAGE) { title_id=0x2426; title_slot=VIEW_TITLE; }
+    if(page_idx==VIEW_PAGE) { title_id=0x2428; title_slot=VIEW_TITLE; }
 #endif
 #endif
     U tw = CALL2(WIDGET_FIND_FN, title_id, root_w);
@@ -666,7 +672,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
         sound_action(&m->snd,row);
         open_ext_page(m,SOUND_PAGE,m->sound_page,0x241c+row);
 #ifdef M15
-    } else if(page_idx==VIEW_PAGE && row<4) {
+    } else if(page_idx==VIEW_PAGE && row<6) {
         view_action(&m->view,row);
         open_ext_page(m,VIEW_PAGE,m->view_page,0x2422+row);
 #endif

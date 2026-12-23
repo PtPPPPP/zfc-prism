@@ -46,6 +46,8 @@ def install(
     lut_path = plan.alloc(b"A:\\ZFC\\LUT65.BIN\0", name="m9_lut_path")
     path = plan.alloc(b"A:\\ZFC\\M9.BIN\0", name="m9_path")
     log = plan.alloc(b"A:\\ZFC\\WL.LOG\0", name="m9_log")
+    post_bind_ptr = plan.alloc(bytes(4), name="m9_post_bind_ptr")
+    post_bind_arg = plan.alloc(bytes(4), name="m9_post_bind_arg")
     cpu = plan.alloc(kernel, name="m9_cpu", thumb=True, is_code=True)
     m = {
         k: cpu + symbols[k]
@@ -64,6 +66,8 @@ def install(
         wire=arena + wire_offset,
         readback=arena + readback_offset,
         text=arena + text_offset,
+        post_bind_ptr=post_bind_ptr,
+        post_bind_arg=post_bind_arg,
     )
     if dynamic_lut:
         m["lut_ptr"] = lut_ptr
@@ -145,7 +149,13 @@ def install(
         "ldr r0,[r4,#4]; add r1,sp,#64; bl 0x1019f274; ldr r0,[pc,#0x188];",
         f"""
         mov r1,r7; add r2,sp,#64;
-        {call('m9_bind')} ldr r0,[r4,#4]; add r1,sp,#64;
+        {call('m9_bind')} add r1,sp,#64;
+        {constant('r3', post_bind_ptr)} ldr r3,[r3];
+        cbz r3,no_post_bind;
+        {constant('r0', post_bind_arg)} ldr r0,[r0];
+        blx r3; mov r1,r0;
+    no_post_bind:
+        ldr r0,[r4,#4];
         {invoke(0x1019f274)} {constant('r0', 0xc1d80308)} {go(BIND + 10)}
         """,
     )
