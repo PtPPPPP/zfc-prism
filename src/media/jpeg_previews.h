@@ -26,16 +26,39 @@ static U preview_render(struct m9_box *x,U table) {
         *(U *)(uintptr_t)(out+pitch+k)=0x80808080u;
     }
     set_pri(WORK_PRI);
+#ifdef M16
+    struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
+    int soft_ok=fx_soft_prepare(fx,x->src_y,pitch,p->d.width,p->d.height);
+    int lut_ok=(table!=0u && x->lut_status==LUT_READY);
+#endif
     for(U y=0;y<p->d.height;y++) {
         if(!(y&63u) && expired(x,lb2_now(9))) break;
         U off=y*pitch;
         ml_row(in,x->src_y+off,pitch);
         ml_row(in+pitch,x->src_y+gap+off,pitch);
+#ifdef M16
+        if(soft_ok && fx) fx_soft_row(fx,in,y,p->d.width,0u);
+        if(lut_ok) {
+            nv65_pairs(table,in,in+pitch,out,out+pitch,p->d.width/2);
+            if(fx && fx->lut_strength) fx_lut_blend_row(in,in+pitch,out,out+pitch,p->d.width,fx->lut_strength);
+        } else {
+            ml_row(out,in,pitch);
+            ml_row(out+pitch,in+pitch,pitch);
+        }
+        if(fx && fx_grain_on(fx)) fx_grain_row(fx,out,y,p->d.width,fx->fx_seed,1);
+#else
         nv65_pairs(table,in,in+pitch,out,out+pitch,p->d.width/2);
+#endif
         ml_row(j->base+off,out,pitch);
         ml_row(j->base+gap+off,out+pitch,pitch);
         j->rows++;
     }
+#ifdef M16
+    if(j->rows==p->d.height && fx_stamp_on(fx) && p->d.width>=320u) {
+        U aspect=fx->aspect_override ? fx->aspect_override : (fx->view_mask_ptr ? RD(fx->view_mask_ptr) : 0u);
+        fx_date_stamp_plane(fx,j->base,j->base+gap,pitch,pitch,p->d.width,p->d.height,aspect);
+    }
+#endif
     dsb();
     set_pri(0);
     T end=lb2_now(10);
@@ -86,7 +109,14 @@ static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
     if(!x->quarantined && p->preview_epoch==__atomic_load_n(&p->main_epoch,__ATOMIC_ACQUIRE) &&
        (!retry || log[0]==PUBLISHED)) {
         p->preview_mask&=~bit;
+#ifdef M16
+        struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
+        int fx_on=fx_any_pixel_effect(fx);
+        if(!fx_on && (x->lut_status!=LUT_READY || x->lut_hash!=p->preview_hash)) rc=LUT_CHANGED;
+        else if(fx_on && x->lut_status==LUT_READY && x->lut_hash!=p->preview_hash) rc=LUT_CHANGED;
+#else
         if(x->lut_status!=LUT_READY || x->lut_hash!=p->preview_hash) rc=LUT_CHANGED;
+#endif
         else if(queued!=msg || RD(msg+12)!=0x1021640b || now<p->pv_at[i] ||
                 now-p->pv_at[i]>=8000000u) rc=NOT_SYNC;
         else if(retry && (p->pv_at[i]<p->preview_start ||

@@ -56,6 +56,9 @@ def install(
     if adaptive:
         for key in ("m9_prepare_rows", "nv65_cached_pairs"):
             m[key] = cpu + symbols[key]
+    for key in ("m16_set_fx", "m16_fx_crd_hook", "m16_fx_latch_shot"):
+        if key in symbols:
+            m[key] = cpu + symbols[key]
     plan.features["m9"] = m
     m.update(
         arena=arena,

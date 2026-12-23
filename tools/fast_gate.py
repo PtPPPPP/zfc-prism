@@ -25,6 +25,13 @@ PROFILES = {
         "static_json": "outputs/phase4/m14/static.json",
         "qemu_json": "outputs/phase4/m14/shot.json",
     },
+    "m16": {
+        "build": ["/usr/bin/python3", "tools/build_m16.py"],
+        "pytest": ["tests/test_m16.py", "tests/test_m15.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_m16_qemu.py"],
+        "static_json": "outputs/phase4/m16/static.json",
+        "qemu_json": "outputs/phase4/m16/qemu.json",
+    },
     "m15": {
         "build": ["/usr/bin/python3", "tools/build_m15.py"],
         "pytest": ["tests/test_m15.py"],

@@ -94,6 +94,48 @@ typedef uint32_t U;
 #include "shutter_sound.h"
 #ifdef M15
 #include "view_assist.h"
+#ifdef M16
+#define FX_DECLS_ONLY
+#include "photo_fx.h"
+#define FX_PAGE        964u
+#define NP3_PAGE       965u
+#define FX_TITLE       271u
+#define NP3_TITLE      272u
+#define ROOT_FX_ID     0x2429u
+#define LUT_STRENGTH_ID 0x242Au
+#define LUT_NP3_ID     0x242Bu
+#define FX_ID_BASE     0x242Cu
+#define FX_TITLE_ID    0x2433u
+#define NP3_ID_BASE    0x2434u
+#define NP3_TITLE_ID   0x2445u
+
+#define S_FX_MENU      87u
+#define S_FX_STR       89u
+#define S_FX_NP3       91u
+#define S_FX_SOFT      93u
+#define S_FX_SFTL      95u
+#define S_FX_WMIST     97u
+#define S_FX_BMIST     99u
+#define S_FX_LOW       101u
+#define S_FX_MID       103u
+#define S_FX_HIGH      105u
+#define S_FX_GRAIN     107u
+#define S_FX_GRNL      109u
+#define S_FX_GRNN      111u
+#define S_FX_STAMP     113u
+#define S_FX_STMPST    115u
+#define S_FX_ORG       117u
+#define S_FX_RED       119u
+#define S_FX_YEL       121u
+#define S_FX_WHT       123u
+#define S_FX_ORGG      125u
+#define S_FX_REDG      127u
+#define S_FX_YELG      129u
+#define S_FX_WHTG      131u
+#define NP3_OFF_ENTRIES 1912u
+#define NP3_ENTRY_BYTES 884u
+#define NP3_OFF_SLOT    8u
+#endif
 #endif
 #endif
 
@@ -143,6 +185,19 @@ struct zfc_menu_box {
     U view_page[11];
     U view_meta[2];
     _Alignas(16) struct view view;
+#ifdef M16
+    _Alignas(16) U fx_page[11];
+    U fx_meta[2];
+    _Alignas(16) U np3_page[11];
+    U np3_meta[2];
+    U fx_state_ptr;
+    U np3_box_ptr;
+    U fn_np3_scan;
+    U fn_np3_select;
+    U np3_picker_geom;
+    U np3_picker_count;
+    U np3_picker_slots[17];
+#endif
 #endif
 #endif
 };
@@ -164,6 +219,14 @@ _Static_assert(offsetof(struct zfc_menu_box,snd)==576, "sound state");
 _Static_assert(offsetof(struct zfc_menu_box,view_page)==832,"view page");
 _Static_assert(offsetof(struct zfc_menu_box,view_meta)==876,"view metadata");
 _Static_assert(offsetof(struct zfc_menu_box,view)==896,"view state");
+#ifdef M16
+_Static_assert(offsetof(struct zfc_menu_box,fx_page)==1216,"fx page");
+_Static_assert(offsetof(struct zfc_menu_box,fx_meta)==1260,"fx metadata");
+_Static_assert(offsetof(struct zfc_menu_box,np3_page)==1280,"np3 page");
+_Static_assert(offsetof(struct zfc_menu_box,np3_meta)==1324,"np3 metadata");
+_Static_assert(offsetof(struct zfc_menu_box,fx_state_ptr)==1332,"fx_state_ptr");
+_Static_assert(sizeof(struct zfc_menu_box)<=1536,"menu box m16");
+#endif
 #endif
 #else
 _Static_assert(sizeof(struct zfc_menu_box) <= 512u, "zfc_menu_box size");
@@ -264,6 +327,10 @@ static void sync_page_metas(struct zfc_menu_box *m, int zh) {
     m->sound_page[10]=m->sound_meta[zh];
 #ifdef M15
     m->view_page[10]=m->view_meta[zh];
+#ifdef M16
+    m->fx_page[10]=m->fx_meta[zh];
+    m->np3_page[10]=m->np3_meta[zh];
+#endif
 #endif
 #endif
     m->root_page[10]   = zh ? m->root_meta_utf16   : m->root_meta_ascii;
@@ -340,6 +407,132 @@ static void view_rows(struct zfc_menu_box *m,int zh) {
     U mask_s=v->mask==0?S_OFF:v->mask==1?S_XPAN:v->mask==2?S_CINE:v->mask==3?S_WIDE:S_SQUARE;
     put_pair(m,m->value_slots[5],mask_s,zh);
 }
+#ifdef M16
+static U fx_cfg_sum(const U *w) {
+    U h = 0u;
+    for (U i = 0u; i < 15u; i++) h = h * 33u ^ w[i];
+    return h;
+}
+static void fx_cfg_load(struct fx_state *fx) {
+    if (!fx) return;
+    fx->magic = FX_CFG_MAGIC;
+    fx->lut_strength = 0u;
+    fx->soft_style = 0u;
+    fx->soft_level = 1u;
+    fx->grain_style = 0u;
+    fx->grain_strength = 3u;
+    fx->grain_nef = 0u;
+    fx->stamp_mode = 0u;
+    fx->stamp_style = 0u;
+    fx->np3_slot = 0u;
+    U buf = (PTR(fx->cfg_wire) + 63u) & ~63u;
+    if (fx->cfg_path && sound_io(fx->cfg_path, buf, FX_CFG_BYTES, 0u) == FX_CFG_BYTES) {
+        const U *w = (const U *)(uintptr_t)buf;
+        if (w[0] == FX_CFG_MAGIC && w[1] == 1u && w[15] == fx_cfg_sum(w) &&
+            w[2] <= 3u && w[3] <= 2u && w[4] <= 2u && w[5] <= 2u &&
+            w[6] >= 1u && w[6] <= 6u && w[7] <= 1u && w[8] <= 5u &&
+            w[9] <= 7u && w[10] <= 16u) {
+            fx->lut_strength = w[2];
+            fx->soft_style = w[3];
+            fx->soft_level = w[4];
+            fx->grain_style = w[5];
+            fx->grain_strength = w[6];
+            fx->grain_nef = w[7];
+            fx->stamp_mode = w[8];
+            fx->stamp_style = w[9];
+            fx->np3_slot = w[10];
+        }
+    }
+    fx->saved = 1u;
+}
+static void fx_cfg_save(struct fx_state *fx) {
+    if (!fx || !fx->cfg_path) return;
+    U buf = (PTR(fx->cfg_wire) + 63u) & ~63u;
+    U *w = (U *)(uintptr_t)buf;
+    for (U i = 0u; i < 16u; i++) w[i] = 0u;
+    w[0] = FX_CFG_MAGIC;
+    w[1] = 1u;
+    w[2] = fx->lut_strength;
+    w[3] = fx->soft_style;
+    w[4] = fx->soft_level;
+    w[5] = fx->grain_style;
+    w[6] = fx->grain_strength;
+    w[7] = fx->grain_nef;
+    w[8] = fx->stamp_mode;
+    w[9] = fx->stamp_style;
+    w[10] = fx->np3_slot;
+    w[15] = fx_cfg_sum(w);
+    fx->saved = (sound_io(fx->cfg_path, buf, FX_CFG_BYTES, 1u) == FX_CFG_BYTES) ? 1u : 0u;
+}
+static void fx_fmt_strength(char *out, U idx) {
+    U v = (idx == 0u) ? 100u : (idx == 1u ? 75u : (idx == 2u ? 50u : 25u));
+    fmt_u32(out, v);
+    U i = 0u;
+    while (out[i]) i++;
+    out[i++] = '%';
+    out[i] = 0;
+}
+static void fx_fmt_grain_name(char *out, U style) {
+    if (style == 1u) {
+        out[0]='F'; out[1]='U'; out[2]='J'; out[3]='I'; out[4]='4'; out[5]='0'; out[6]='0'; out[7]=0;
+    } else {
+        out[0]='H'; out[1]='P'; out[2]='5'; out[3]=0;
+    }
+}
+static void fx_fmt_stamp_mode(char *out, U mode) {
+    if (mode == 1u) {
+        out[0]='\''; out[1]='Y'; out[2]='Y'; out[3]=' '; out[4]='M'; out[5]='M'; out[6]=' '; out[7]='D'; out[8]='D'; out[9]=0;
+    } else if (mode == 2u) {
+        out[0]='Y'; out[1]='M'; out[2]='D'; out[3]=' '; out[4]='H'; out[5]='H'; out[6]=':'; out[7]='M'; out[8]='M'; out[9]=0;
+    } else if (mode == 3u) {
+        out[0]='M'; out[1]='M'; out[2]=' '; out[3]='D'; out[4]='D'; out[5]=' '; out[6]='\''; out[7]='Y'; out[8]='Y'; out[9]=0;
+    } else if (mode == 4u) {
+        out[0]='D'; out[1]='D'; out[2]=' '; out[3]='M'; out[4]='M'; out[5]=' '; out[6]='\''; out[7]='Y'; out[8]='Y'; out[9]=0;
+    } else {
+        out[0]='D'; out[1]='D'; out[2]=' '; out[3]='H'; out[4]='H'; out[5]=':'; out[6]='M'; out[7]='M'; out[8]=0;
+    }
+}
+static void fx_fmt_np3_label(struct zfc_menu_box *m, U slot, char *out) {
+    if (slot == 0u) {
+        out[0]='0'; out[1]='0'; out[2]=' '; out[3]='O'; out[4]='F'; out[5]='F'; out[6]=0;
+        return;
+    }
+    U tens = (slot >= 10u) ? 1u : 0u;
+    U ones = slot - tens * 10u;
+    out[0]=(char)('0'+tens); out[1]=(char)('0'+ones); out[2]=' ';
+    U e_addr = m->np3_box_ptr + NP3_OFF_ENTRIES + (slot - 1u) * NP3_ENTRY_BYTES;
+    const char *nm = (const char *)(uintptr_t)(e_addr + 4u);
+    U i = 0u;
+    if (m->np3_box_ptr && (RD(e_addr) & 2u) && nm[0]) {
+        while (i < 14u && nm[i]) { out[3u + i] = nm[i]; i++; }
+    } else {
+        out[3]='N'; out[4]='P'; out[5]='3'; i=3u;
+    }
+    out[3u + i] = 0;
+}
+static void fx_rows(struct zfc_menu_box *m, int zh) {
+    struct fx_state *fx = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+    put_pair(m, FX_TITLE, S_FX_MENU, zh);
+    put_pair(m, m->label_slots[0], S_FX_SOFT, zh);
+    put_pair(m, m->label_slots[1], S_FX_SFTL, zh);
+    put_pair(m, m->label_slots[2], S_FX_GRAIN, zh);
+    put_pair(m, m->label_slots[3], S_FX_GRNL, zh);
+    put_pair(m, m->label_slots[4], S_FX_GRNN, zh);
+    put_pair(m, m->label_slots[5], S_FX_STAMP, zh);
+    put_pair(m, m->label_slots[6], S_FX_STMPST, zh);
+    if (!fx) return;
+    put_pair(m, m->value_slots[0], fx->soft_style == 1u ? S_FX_WMIST : (fx->soft_style == 2u ? S_FX_BMIST : S_OFF), zh);
+    put_pair(m, m->value_slots[1], fx->soft_level == 0u ? S_FX_LOW : (fx->soft_level == 1u ? S_FX_MID : S_FX_HIGH), zh);
+    if (fx->grain_style == 0u) put_pair(m, m->value_slots[2], S_OFF, zh);
+    else { fx_fmt_grain_name(m->text_buf, fx->grain_style); put_ascii_p(m->value_slots[2], PTR(m->text_buf)); m->val_wide_mask &= (uint8_t)~(1u << 2); }
+    fmt_u32(m->text_buf, fx->grain_strength);
+    put_ascii_auto(m->value_slots[3], m->text_buf, zh);
+    put_pair(m, m->value_slots[4], fx->grain_nef ? S_ON : S_OFF, zh);
+    if (fx->stamp_mode == 0u) put_pair(m, m->value_slots[5], S_OFF, zh);
+    else { fx_fmt_stamp_mode(m->text_buf, fx->stamp_mode); put_ascii_p(m->value_slots[5], PTR(m->text_buf)); m->val_wide_mask &= (uint8_t)~(1u << 5); }
+    put_pair(m, m->value_slots[6], S_FX_ORG + (fx->stamp_style & 7u) * 2u, zh);
+}
+#endif
 #endif
 
 void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
@@ -369,6 +562,30 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         put_pair(m,m->label_slots[3],S_VIEW,zh);
         if(!m->view.saved) put_pair(m,m->value_slots[3],S_UNSAVED,zh);
         else put_ascii_auto(m->value_slots[3],(const char *)(uintptr_t)str_ptr(m,S_DASH),zh);
+#ifdef M16
+        put_pair(m,m->label_slots[4],S_FX_MENU,zh);
+        struct fx_state *fxr = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+        if (fxr && !fxr->saved) put_pair(m,m->value_slots[4],S_UNSAVED,zh);
+        else put_ascii_auto(m->value_slots[4],(const char *)(uintptr_t)str_ptr(m,S_DASH),zh);
+    } else if(page_idx==FX_PAGE) {
+        fx_rows(m,zh);
+    } else if(page_idx==NP3_PAGE) {
+        put_pair(m,NP3_TITLE,S_FX_NP3,zh);
+        U np3_act = m->np3_box_ptr ? RD(m->np3_box_ptr + NP3_OFF_SLOT) : 0u;
+        for (U r = 0u; r < 8u; r++) {
+            U idx = top_row + r;
+            if (idx >= m->np3_picker_count) {
+                put_ascii_auto(m->label_slots[r], (const char *)(uintptr_t)str_ptr(m, S_EMPTY), zh);
+                put_ascii_auto(m->value_slots[r], (const char *)(uintptr_t)str_ptr(m, S_EMPTY), zh);
+                continue;
+            }
+            U slot = m->np3_picker_slots[idx];
+            fx_fmt_np3_label(m, slot, m->text_buf);
+            put_ascii_p(m->label_slots[r], PTR(m->text_buf));
+            m->lbl_wide_mask &= (uint8_t)~(1u << r);
+            put_ascii_auto(m->value_slots[r], (const char *)(uintptr_t)str_ptr(m, (slot == np3_act) ? S_STAR : S_EMPTY), zh);
+        }
+#endif
     } else if(page_idx==VIEW_PAGE) {
         view_rows(m,zh);
 #endif
@@ -379,11 +596,27 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         put_pair(m, SLOT_LUT_TITLE, S_LUT, zh);
         put_pair(m, m->label_slots[0], S_PRESET, zh);
         if (put_slot_label(m, active, m->value_slots[0], zh)) m->val_wide_mask |= (uint8_t)(1u << 0);
+#ifdef M16
+        struct fx_state *fxl = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+        put_pair(m, m->label_slots[1], S_FX_STR, zh);
+        fx_fmt_strength(m->text_buf, fxl ? fxl->lut_strength : 0u);
+        put_ascii_auto(m->value_slots[1], m->text_buf, zh);
+        put_pair(m, m->label_slots[2], S_LV, zh);
+        put_pair(m, m->value_slots[2], lv_en ? S_ON : S_OFF, zh);
+        put_pair(m, m->label_slots[3], S_FX_NP3, zh);
+        U np3_cur = m->np3_box_ptr ? RD(m->np3_box_ptr + NP3_OFF_SLOT) : 0u;
+        if (!np3_cur) put_pair(m, m->value_slots[3], S_OFF, zh);
+        else { fx_fmt_np3_label(m, np3_cur, m->text_buf); put_ascii_p(m->value_slots[3], PTR(m->text_buf)); m->val_wide_mask &= (uint8_t)~(1u << 3); }
+        put_pair(m, m->label_slots[4], S_EXPORT, zh);
+        if (m->export_done) put_pair(m, m->value_slots[4], S_DONE, zh);
+        else put_ascii_auto(m->value_slots[4], (const char *)(uintptr_t)str_ptr(m, S_DASH), zh);
+#else
         put_pair(m, m->label_slots[1], S_LV, zh);
         put_pair(m, m->value_slots[1], lv_en ? S_ON : S_OFF, zh);
         put_pair(m, m->label_slots[2], S_EXPORT, zh);
         if (m->export_done) put_pair(m, m->value_slots[2], S_DONE, zh);
         else put_ascii_auto(m->value_slots[2], (const char *)(uintptr_t)str_ptr(m, S_DASH), zh);
+#endif
     } else if (page_idx == PRESET_PAGE) {
         put_pair(m, SLOT_PRESET_TITLE, S_PRESET, zh);
         for (U r = 0u; r < 8u; r++) {
@@ -404,7 +637,9 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         else put_ascii_auto(m->value_slots[0], (const char *)(uintptr_t)str_ptr(m, S_NOMEM), zh);
         put_pair(m, m->label_slots[1], S_VERSION, zh);
         fmt_ver_row(m->text_buf, active, count_bits(mask));
-#ifdef M15
+#ifdef M16
+        m->text_buf[2]='6';
+#elif defined(M15)
         m->text_buf[2]='5';
 #elif defined(M14)
         m->text_buf[2]='4';
@@ -469,6 +704,38 @@ void zfc_menu_init(struct zfc_menu_box *m) {
     MEMCPY_ARM(PTR(m->view_page),PTR(m->status_page),44u);
     m->view_page[0]=(VIEW_PAGE<<16)|2;
     view_init(&m->view);
+#ifdef M16
+    MEMCPY_ARM(PTR(m->fx_page), PTR(m->status_page), 44u);
+    m->fx_page[0] = (FX_PAGE << 16) | 2u;
+    MEMCPY_ARM(PTR(m->np3_page), PTR(m->lut_page), 44u);
+    m->np3_page[0] = (NP3_PAGE << 16) | 2u;
+    struct fx_state *fxi = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+    fx_cfg_load(fxi);
+    U ncnt = 0u;
+    m->np3_picker_slots[ncnt++] = 0u;
+    if (m->np3_box_ptr && m->fn_np3_scan) {
+        ((U(*)(U))(uintptr_t)(m->fn_np3_scan | 1u))(m->np3_box_ptr);
+        for (U k = 1u; k <= 16u; k++) {
+            U ea = m->np3_box_ptr + NP3_OFF_ENTRIES + (k - 1u) * NP3_ENTRY_BYTES;
+            if (RD(ea) & 2u) m->np3_picker_slots[ncnt++] = k;
+        }
+    }
+    m->np3_picker_count = ncnt;
+    U nvis = (ncnt < 8u) ? ncnt : 8u;
+    U nrows_w = (nvis << 16) | ncnt;
+    if (m->np3_meta[0]) WR(m->np3_meta[0] + 20u, nrows_w);
+    if (m->np3_meta[1]) WR(m->np3_meta[1] + 20u, nrows_w);
+    if (m->np3_picker_geom) WR(m->np3_picker_geom, nvis);
+    if (fxi && fxi->np3_slot > 0u && m->np3_box_ptr && m->fn_np3_select) {
+        if (RD(m->m11_box + M11_OFF_ACTIVE_SLOT) == 0u) {
+            if (!((U(*)(U,U,U,U))(uintptr_t)(m->fn_np3_select | 1u))(m->np3_box_ptr, fxi->np3_slot, 0u, 0u)) {
+                fxi->np3_slot = 0u;
+            }
+        } else {
+            fxi->np3_slot = 0u;
+        }
+    }
+#endif
 #endif
 #endif
     m->export_done = 0u;
@@ -483,6 +750,10 @@ U zfc_menu_get_page(struct zfc_menu_box *m, U grp, U idx) {
     if(idx==SOUND_PAGE) return PTR(m->sound_page);
 #ifdef M15
     if(idx==VIEW_PAGE) return PTR(m->view_page);
+#ifdef M16
+    if(idx==FX_PAGE) return PTR(m->fx_page);
+    if(idx==NP3_PAGE) return PTR(m->np3_page);
+#endif
 #endif
 #endif
     if (idx == ROOT_PAGE)      return PTR(m->root_page);
@@ -498,6 +769,9 @@ U zfc_menu_is_owned(struct zfc_menu_box *m, U page_obj) {
     if(page_obj==PTR(m->sound_page)) return 1;
 #ifdef M15
     if(page_obj==PTR(m->view_page)) return 1;
+#ifdef M16
+    if(page_obj==PTR(m->fx_page) || page_obj==PTR(m->np3_page)) return 1;
+#endif
 #endif
 #endif
     return page_obj == PTR(m->root_page) || page_obj == PTR(m->lut_page) ||
@@ -599,6 +873,10 @@ void zfc_menu_render(struct zfc_menu_box *m, U page_obj) {
     if(page_idx==SOUND_PAGE) { title_id=0x2420; title_slot=SOUND_TITLE; }
 #ifdef M15
     if(page_idx==VIEW_PAGE) { title_id=0x2428; title_slot=VIEW_TITLE; }
+#ifdef M16
+    if(page_idx==FX_PAGE) { title_id=FX_TITLE_ID; title_slot=FX_TITLE; }
+    if(page_idx==NP3_PAGE) { title_id=NP3_TITLE_ID; title_slot=NP3_TITLE; }
+#endif
 #endif
 #endif
     U tw = CALL2(WIDGET_FIND_FN, title_id, root_w);
@@ -666,6 +944,11 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
         } else if(row==3) {
             reset_page_top(m->view_page);
             open_ext_page(m,VIEW_PAGE,m->view_page,0x2422);
+#ifdef M16
+        } else if(row==4) {
+            reset_page_top(m->fx_page);
+            open_ext_page(m,FX_PAGE,m->fx_page,FX_ID_BASE);
+#endif
 #endif
         }
     } else if(page_idx==SOUND_PAGE && row<4) {
@@ -675,11 +958,70 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     } else if(page_idx==VIEW_PAGE && row<6) {
         view_action(&m->view,row);
         open_ext_page(m,VIEW_PAGE,m->view_page,0x2422+row);
+#ifdef M16
+    } else if(page_idx==FX_PAGE && row<7) {
+        struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+        if (fxa) {
+            if (row == 0u) fxa->soft_style = (fxa->soft_style + 1u) % 3u;
+            else if (row == 1u) fxa->soft_level = (fxa->soft_level + 1u) % 3u;
+            else if (row == 2u) fxa->grain_style = (fxa->grain_style + 1u) % 3u;
+            else if (row == 3u) fxa->grain_strength = (fxa->grain_strength % 6u) + 1u;
+            else if (row == 4u) fxa->grain_nef = fxa->grain_nef ? 0u : 1u;
+            else if (row == 5u) fxa->stamp_mode = (fxa->stamp_mode + 1u) % 6u;
+            else if (row == 6u) fxa->stamp_style = (fxa->stamp_style + 1u) & 7u;
+            fx_cfg_save(fxa);
+        }
+        open_ext_page(m,FX_PAGE,m->fx_page,FX_ID_BASE+row);
+    } else if(page_idx==NP3_PAGE) {
+        if (row < m->np3_picker_count && m->np3_box_ptr && m->fn_np3_select) {
+            U slot = m->np3_picker_slots[row];
+            U ok = ((U(*)(U,U,U,U))(uintptr_t)(m->fn_np3_select | 1u))(m->np3_box_ptr, slot, m->m11_box, m->fn_select_slot);
+            struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+            if (ok && fxa) {
+                fxa->np3_slot = slot;
+                fx_cfg_save(fxa);
+            }
+        }
+        return_to_parent(m, m->np3_page);
+#endif
 #endif
 #else
         }
 #endif
     } else if (page_idx == PHOTO_LUT_PAGE) {
+#ifdef M16
+        if (row == 0u) {
+            m->picker_page[1] = PTR(m->lut_page);
+            U active = RD(m->m11_box + M11_OFF_ACTIVE_SLOT);
+            U focus_id = PICKER_ID_BASE;
+            for (U i = 0u; i < m->picker_count; i++) {
+                if (m->picker_slots[i] == active) { focus_id = PICKER_ID_BASE + i; break; }
+            }
+            reset_page_top(m->picker_page);
+            open_ext_page(m, PRESET_PAGE, m->picker_page, focus_id);
+        } else if (row == 1u) {
+            struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+            if (fxa) { fxa->lut_strength = (fxa->lut_strength + 1u) & 3u; fx_cfg_save(fxa); }
+            open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_STRENGTH_ID);
+        } else if (row == 2u) {
+            ((tgl_fn)(uintptr_t)(m->fn_toggle_lv | 1u))(m->m11_box);
+            m->last_er = RD(m->m11_box + M11_OFF_LAST_ER);
+            open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 1u);
+        } else if (row == 3u) {
+            m->np3_page[1] = PTR(m->lut_page);
+            U cur = m->np3_box_ptr ? RD(m->np3_box_ptr + NP3_OFF_SLOT) : 0u;
+            U focus_id = NP3_ID_BASE;
+            for (U i = 0u; i < m->np3_picker_count; i++) {
+                if (m->np3_picker_slots[i] == cur) { focus_id = NP3_ID_BASE + i; break; }
+            }
+            reset_page_top(m->np3_page);
+            open_ext_page(m, NP3_PAGE, m->np3_page, focus_id);
+        } else if (row == 4u) {
+            m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
+            m->export_done = 1u;
+            open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 2u);
+        }
+#else
         if (row == 0u) {
             m->picker_page[1] = PTR(m->lut_page);
             U active = RD(m->m11_box + M11_OFF_ACTIVE_SLOT);
@@ -701,9 +1043,17 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             m->export_done = 1u;
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 2u);
         }
+#endif
     } else if (page_idx == PRESET_PAGE) {
         if (row < m->picker_count) {
             U slot = m->picker_slots[row];
+#ifdef M16
+            if (slot > 0u && m->np3_box_ptr && m->fn_np3_select) {
+                ((U(*)(U,U,U,U))(uintptr_t)(m->fn_np3_select | 1u))(m->np3_box_ptr, 0u, 0u, 0u);
+                struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+                if (fxa) { fxa->np3_slot = 0u; fx_cfg_save(fxa); }
+            }
+#endif
             ((sel_fn)(uintptr_t)(m->fn_select_slot | 1u))(m->m11_box, slot);
             m->last_er = RD(m->m11_box + M11_OFF_LAST_ER);
         }

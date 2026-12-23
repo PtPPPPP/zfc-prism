@@ -31,8 +31,12 @@ def install_m13(
     m11_symbols: dict[str, int],
     menu_kernel: bytes,
     menu_symbols: dict[str, int],
+    *,
+    np3_kernel: bytes | None = None,
+    np3_symbols: dict[str, int] | None = None,
 ):
     """Install M13 (dynamic m9_lut + M10 + LV1 + M11 state + Z fc Extension Menu + 8th tab)."""
+    fx_enabled = np3_kernel is not None and np3_symbols is not None
     m11_arena = plan.alloc(bytes(2048), name="m13_m11_arena")
     m11_cpu = plan.alloc(m11_kernel, name="m13_m11_cpu", thumb=True, is_code=True)
 
@@ -95,7 +99,21 @@ def install_m13(
         m11_funcs=m11_funcs,
         install_tab=True,
         install_photo_direct=True,
+        fx=fx_enabled,
     )
+
+    fx_info = None
+    if fx_enabled:
+        from .photo_fx import install_photo_fx
+        view_state = plan.features.get("view", {}).get("state", 0)
+        fx_info = install_photo_fx(
+            plan,
+            m9_features=m9_m,
+            menu_box=menu_info["menu_box"],
+            view_state=view_state,
+            np3_kernel=np3_kernel,
+            np3_symbols=np3_symbols,
+        )
 
     # Single boot entry: 1) dynamically allocate m9_lut via POOL_ALLOC, 2) m11_init, 3) zfc_menu_init.
     boot_addr = plan.address
@@ -136,6 +154,7 @@ def install_m13(
         mov r2, r5;
         {constant('r3', lv_m['arena'])}
         {invoke(m11_funcs['m11_init'])}
+        {invoke(fx_info['fx_boot']) if fx_info else ''}
         {invoke(menu_info['menu_boot'])}
         pop {{r4-r6, pc}};
         """,
@@ -152,5 +171,6 @@ def install_m13(
         m9=m9_m,
         lv_lut=lv_m,
         menu=menu_info,
+        **({"fx": fx_info} if fx_info else {}),
     )
     return plan.features["m13"]

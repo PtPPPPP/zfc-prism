@@ -33,6 +33,9 @@ struct ml {
     U pv_msg[3];
     T pv_at[3],preview_start;
     U preview_history[3][2]; /* 4 bits per size per shot, same ring as log */
+#ifdef M16
+    U fx_ptr;
+#endif
 };
 _Static_assert(sizeof(struct ml)<=1536,"private area");
 static struct ml *ml_of(struct m9_box *x) { return (struct ml *)(x+1); }
@@ -150,8 +153,22 @@ static void run_rows(struct m9_box *x,U who) {
             U src=x->src_y+y*stride,dst=x->j.base+y*stride;
             ml_row(in,src,width);
             ml_row(in+width,src+GAP,width);
+#ifdef M16
+            struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
+            if(fx && fx->soft_gw) fx_soft_row(fx,in,y,width,who);
+            if(p->table) {
+                if(d->palette) nv65_cached_pairs(p->table,in,in+width,out,out+width,width/2);
+                else nv65_pairs(p->table,in,in+width,out,out+width,width/2);
+                if(fx && fx->lut_strength) fx_lut_blend_row(in,in+width,out,out+width,width,fx->lut_strength);
+            } else {
+                ml_row(out,in,width);
+                ml_row(out+width,in+width,width);
+            }
+            if(fx && fx_grain_on(fx)) fx_grain_row(fx,out,y,width,fx->fx_seed,0);
+#else
             if(d->palette) nv65_cached_pairs(p->table,in,in+width,out,out+width,width/2);
             else nv65_pairs(p->table,in,in+width,out,out+width,width/2);
+#endif
             ml_row(dst,out,width);
             ml_row(dst+GAP,out+width,width);
             U q=width==LW?y/14:y/10;
@@ -197,11 +214,22 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
     t=lb2_now(8);
     if(t<=b || t-b>=2000 || expired(x,t)) return BENCH_TIMEOUT;
     set_pri(WORK_PRI);
+#ifdef M16
+    struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
+    int soft_ok=fx_soft_prepare(fx,src_y,p->stride,d->width,d->height);
+    int lut_ok=(table!=0u && x->lut_status==LUT_READY);
+    d->palette=lut_ok ? m9_prepare_rows(x,src_uv,table,d->width) : 0u;
+#else
     d->palette=m9_prepare_rows(x,src_uv,table,d->width);
+#endif
     T ready=lb2_now(17);
     if(ready<t || expired(x,ready)) { set_pri(0); return TIMEOUT; }
     d->prepare_us=(U)(ready-t);
+#ifdef M16
+    p->next=0; p->stop=0; p->table=lut_ok ? table : 0u;
+#else
     p->next=0; p->stop=0; p->table=table;
+#endif
     if(p->init==1 && p->config[0]==2-d->caller_cpu) {
         __atomic_store_n(&p->gate,1,__ATOMIC_RELEASE);
         FN2(0x101989a8)(PTR(p->task),1);
@@ -212,6 +240,15 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
     U pending=1;
     __atomic_compare_exchange_n(&p->gate,&pending,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     while(__atomic_load_n(&p->gate,__ATOMIC_ACQUIRE)) CALL(0x10217026,1);
+#ifdef M16
+    if(soft_ok && fx) fx->soft_hits++;
+    if(fx_grain_on(fx)) fx->grain_hits++;
+    if(fx_stamp_on(fx)) {
+        U aspect=fx->aspect_override ? fx->aspect_override : (fx->view_mask_ptr ? RD(fx->view_mask_ptr) : 0u);
+        fx_date_stamp_plane(fx,j->base,j->base+GAP,p->stride,p->stride,d->width,d->height,aspect);
+    }
+    if(fx) fx->fx_shots++;
+#endif
     set_pri(0);
     d->joined=1;
     T end=lb2_now(10);

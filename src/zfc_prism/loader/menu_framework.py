@@ -189,6 +189,7 @@ def install_menu_framework(
     m11_funcs: dict[str, int],
     install_tab: bool = True,
     install_photo_direct: bool = True,
+    fx: bool = False,
 ) -> dict:
     """Install Z fc Extension Menu Framework (Root 955, Photo LUT 960, Preset 961, Status 974)."""
     im = plan.image
@@ -199,14 +200,17 @@ def install_menu_framework(
     view = "view_init" in menu_symbols
     if view:
         root_ids = (*root_ids, 0x2421)
+    if fx:
+        root_ids = (*root_ids, 0x2429)
     rows = len(root_ids)
-    menu_box = plan.alloc(bytes(1216 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
+    menu_box = plan.alloc(bytes(1536 if fx else 1216 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
     mf = {k: menu_cpu + v for k, v in menu_symbols.items()}
 
     # Build per-page geometries & custom layouts matching Z fc C 1.81 / Z30 menu framework.
     root_geom = _make_geom(plan, "menu_root", visible=rows, label_x1=398, val_x0=408)
-    lut_geom = _make_geom(plan, "menu_lut", visible=3, label_x1=398, val_x0=408)
+    lut_rows = 5 if fx else 3
+    lut_geom = _make_geom(plan, "menu_lut", visible=lut_rows, label_x1=398, val_x0=408)
     status_geom = _make_geom(plan, "menu_status", visible=5, label_x1=398, val_x0=408)
     pick_geom = _make_geom(plan, "menu_pick", visible=8, label_x1=620, val_x0=630)
 
@@ -224,15 +228,16 @@ def install_menu_framework(
     leaf_ev_words = _read_page_events(im, ml.LEAF_DISP0)
     page_ev = plan.alloc(struct.pack(f"<{len(leaf_ev_words)}I", *leaf_ev_words), name="menu_row_ev")
     disp_root = plan.alloc(struct.pack(f"<{rows}I", *([page_ev]*rows)), name="menu_disp_root")
-    disp_lut = plan.alloc(struct.pack("<3I", page_ev, page_ev, page_ev), name="menu_disp_lut")
+    disp_lut = plan.alloc(struct.pack(f"<{lut_rows}I", *([page_ev] * lut_rows)), name="menu_disp_lut")
     disp_status = plan.alloc(struct.pack("<5I", *([page_ev] * 5)), name="menu_disp_status")
     disp_picker = plan.alloc(struct.pack("<17I", *([page_ev] * 17)), name="menu_disp_picker")
 
     # Language-paired control tables (flags 0x1209 ASCII / 0x3009 UTF-16, +12=0, +20=value_slot).
+    lut_ids = (0x23F6, 0x242A, 0x23F7, 0x242B, 0x23F8) if fx else ml.LUT_IDS
     root_c_a = _make_controls(plan, "root_ca", root_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
     root_c_u = _make_controls(plan, "root_cu", root_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x3009)
-    lut_c_a = _make_controls(plan, "lut_ca", ml.LUT_IDS, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
-    lut_c_u = _make_controls(plan, "lut_cu", ml.LUT_IDS, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x3009)
+    lut_c_a = _make_controls(plan, "lut_ca", lut_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
+    lut_c_u = _make_controls(plan, "lut_cu", lut_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x3009)
     st_c_a = _make_controls(plan, "st_ca", ml.STATUS_IDS, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
     st_c_u = _make_controls(plan, "st_cu", ml.STATUS_IDS, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x3009)
     pk_c_a = _make_controls(plan, "pk_ca", ml.PICKER_IDS, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
@@ -241,8 +246,8 @@ def install_menu_framework(
     # Root page uses flags 0x1000 (tab bar visible); child pages use stock LEAF_18C flags 0x1008.
     root_meta_a = _make_page_meta(plan, "root_ma", root_flags, root_geom, root_layout, root_c_a, disp_root, (rows << 16) | rows, ext_extra)
     root_meta_u = _make_page_meta(plan, "root_mu", root_flags, root_geom, root_layout, root_c_u, disp_root, (rows << 16) | rows, ext_extra)
-    lut_meta_a = _make_page_meta(plan, "lut_ma", leaf_flags, lut_geom, lut_layout, lut_c_a, disp_lut, (3 << 16) | 3, ext_extra)
-    lut_meta_u = _make_page_meta(plan, "lut_mu", leaf_flags, lut_geom, lut_layout, lut_c_u, disp_lut, (3 << 16) | 3, ext_extra)
+    lut_meta_a = _make_page_meta(plan, "lut_ma", leaf_flags, lut_geom, lut_layout, lut_c_a, disp_lut, (lut_rows << 16) | lut_rows, ext_extra)
+    lut_meta_u = _make_page_meta(plan, "lut_mu", leaf_flags, lut_geom, lut_layout, lut_c_u, disp_lut, (lut_rows << 16) | lut_rows, ext_extra)
     pk_meta_a = _make_page_meta(plan, "pk_ma", leaf_flags, pick_geom, pick_layout, pk_c_a, disp_picker, (1 << 16) | 1, ext_extra)
     pk_meta_u = _make_page_meta(plan, "pk_mu", leaf_flags, pick_geom, pick_layout, pk_c_u, disp_picker, (1 << 16) | 1, ext_extra)
     st_meta_a = _make_page_meta(plan, "st_ma", leaf_flags, status_geom, status_layout, st_c_a, disp_status, (5 << 16) | 5, ext_extra)
@@ -379,6 +384,38 @@ def install_menu_framework(
             plan.put(menu_box + 876 + i*4, struct.pack("<I", meta))
         from .view_assist import install_view
         install_view(plan, menu_box + 896, mf)
+    if fx:
+        assert len(str_ptrs) == 87, f"Expected 87 strings before M16, got {len(str_ptrs)}"
+        for en, zh in (
+            ("Photo FX", "照片效果"), ("Strength", "强度"), ("Cloud NP3", "创意色彩"),
+            ("Soft Focus", "柔焦风格"), ("Soft Level", "柔焦强度"), ("White Mist", "白柔"),
+            ("Black Mist", "黑柔"), ("Low", "弱"), ("Mid", "中"), ("Strong", "强"),
+            ("Film Grain", "电影噪点"), ("Grain Level", "噪点强度"), ("Grain NEF", "噪点写NEF"),
+            ("Date Stamp", "日期水印"), ("Stamp Style", "水印风格"),
+            ("Orange", "琥珀"), ("Red", "红"), ("Yellow", "黄"), ("White", "白"),
+            ("Orange+G", "琥珀+光"), ("Red+G", "红+光"), ("Yellow+G", "黄+光"), ("White+G", "白+光"),
+        ):
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+        fx_layout = _make_leaf_layout(plan, im, "fx_layout", 271, 0x2433)
+        fx_geom = _make_geom(plan, "fx", visible=7, label_x1=380, val_x0=390)
+        fx_disp = plan.alloc(struct.pack("<7I", *([page_ev] * 7)), name="fx_events")
+        for i, flags in enumerate((0x1209, 0x3009)):
+            ctrls = _make_controls(plan, f"fx_c{i}", tuple(range(0x242C, 0x2433)),
+                                   ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
+            meta = _make_page_meta(plan, f"fx_m{i}", leaf_flags, fx_geom, fx_layout, ctrls,
+                                   fx_disp, 0x70007, ext_extra)
+            plan.put(menu_box + 1260 + i * 4, struct.pack("<I", meta))
+        np3_layout = _make_leaf_layout(plan, im, "np3_layout", 272, 0x2445)
+        np3_geom = _make_geom(plan, "np3_pick", visible=8, label_x1=620, val_x0=630)
+        np3_disp = plan.alloc(struct.pack("<17I", *([page_ev] * 17)), name="np3_events")
+        for i, flags in enumerate((0x1209, 0x3009)):
+            ctrls = _make_controls(plan, f"np3_c{i}", tuple(range(0x2434, 0x2445)),
+                                   ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
+            meta = _make_page_meta(plan, f"np3_m{i}", leaf_flags, np3_geom, np3_layout, ctrls,
+                                   np3_disp, (1 << 16) | 1, ext_extra)
+            plan.put(menu_box + 1324 + i * 4, struct.pack("<I", meta))
+        plan.put(menu_box + 1348, struct.pack("<I", np3_geom))
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address
@@ -417,7 +454,7 @@ def install_menu_framework(
     asm_lines.append(invoke(mf["zfc_menu_init"]))
     # Assign our shared vtable (+16 = +4 words) to all four extension page objects.
     asm_lines.append(constant("r1", vtable))
-    for page_off in (240, 288, 336, 384) + ((512,) if sound else ()) + ((832,) if view else ()):
+    for page_off in (240, 288, 336, 384) + ((512,) if sound else ()) + ((832,) if view else ()) + ((1216, 1280) if fx else ()):
         asm_lines.append(f"{constant('r0', page_off + 16)} str r1, [r4, r0];")
     # Apply RAM metadata patches (Photo Shooting direct row & 8th menu tab) after menu_box is ready.
     for addr, val in all_ram_writes:
@@ -644,6 +681,7 @@ def install_menu_framework(
             status=ml.STATUS_PAGE,
             **({"sound": 962} if sound else {}),
             **({"view": 963} if view else {}),
+            **({"fx": 964, "np3": 965} if fx else {}),
         ),
         photo_direct_installed=install_photo_direct,
     )

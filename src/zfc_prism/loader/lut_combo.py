@@ -21,6 +21,7 @@ def compile_thumb_kernel(
     entry_symbol: str,
     keep_symbols: tuple[str, ...] | list[str],
     *, adaptive: bool = False, ml: bool = False, no_jump_tables: bool = False,
+    defines: tuple[str, ...] = (),
 ) -> tuple[bytes, dict[str, int]]:
     """Compile freestanding Thumb-2 kernel at dual bases and verify zero VFP/div/__aeabi."""
     versions = []
@@ -36,6 +37,7 @@ def compile_thumb_kernel(
                     "-mthumb",
                     *(["-DM9_ADAPTIVE"] if adaptive else []),
                     *(["-DM10", "-Wl,-u,ml_worker"] if ml else []),
+                    *(f"-D{d}" for d in defines),
                     *(["-fno-jump-tables"] if no_jump_tables else []),
                     "-mfloat-abi=soft",
                     "-O2",

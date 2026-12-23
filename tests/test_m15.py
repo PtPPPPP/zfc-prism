@@ -286,7 +286,6 @@ def test_scope_and_mask_render(view, nv12, pool0):
     # 8) Disabled display plane falls back gracefully to stock & increments plane_misses
     c.uc.mem_write(DISP_MMIO + 0x1200, words(0))
     c.uc.mem_write(0x20140000 + 0x1200, words(0))
-    c.uc.mem_write(0x20148000 + 0x1200, words(0))
     c.uc.mem_write(c.s + 60, words(1, 0))
     before = c.read(c.s + 80)[0]
     _run_hist_hook(c, expect_handled=False)
@@ -414,17 +413,17 @@ def test_crop_exif_and_dcf_thumbnail(view):
 
 
 def test_panel_handoff_keeps_native_evf(view):
-    """Switch from the saved LCD settings to non-LCD routes and back."""
+    """Switch from LCD to HDMI (native fallback) and EVF (supported) and back."""
     c = view
     _setup_scope_env(c)
     u = c.uc
-    c.call("view_action", c.s, 3)  # histogram on all LCD pages
+    c.call("view_action", c.s, 3)  # histogram on all pages
     u.mem_write(c.s+60, words(1, 3))  # RGB, 16:9
     u.mem_write(DESC+48, words(ENTRY))
     u.mem_write(ENTRY+36, words(0xc2010000))
     c.call("view_focal", c.s, 160)
     assert u.mem_read(ENTRY+1, 1)[0] == 1
-    for screen in (2, 1, 255):
+    for screen in (2, 255):
         u.mem_write(0xc1825b01, bytes([screen]))
         u.mem_write(0xc1823d9c+16, words(0x98765432))
         for page in (0, 2):
@@ -435,15 +434,442 @@ def test_panel_handoff_keeps_native_evf(view):
         c.call("view_focal", c.s, 160)
         assert u.mem_read(ENTRY+1, 1)[0] == 0
         _run_hist_hook(c, expect_handled=False)
-    # Transition with an EVF-sized surface and a stale LCD identifier.
+    # Transition with an unexpected surface size and a stale LCD identifier.
     u.mem_write(0xc1825b01, bytes([0]))
     u.mem_write(SCR_DIM, struct.pack("<2H", 1280, 960))
     _run_hist_hook(c, expect_handled=False)
     assert not any(u.mem_read(OSD_FB, CW*CH*4))
-    assert c.read(c.s+116, 2) == (15, 4)
+    assert c.read(c.s+116, 2) == (13, 3)
     u.mem_write(SCR_DIM, struct.pack("<2H", CW, CH))
     c.call("view_focal", c.s, 160)
     assert c.read(HIST_DESC+4, 9) == (0xfff,)*9
     _run_hist_hook(c, expect_handled=True)
     assert c.read(c.s+76)[0] == 1
     assert u.mem_read(ENTRY+1, 1)[0] == 1
+
+
+def test_file_index_and_mn16_hooks(view):
+    """Playback file index (0x102B0850) and MakerNote 0x0016 (0x102D3934) track cropped main JPEG."""
+    c = view
+    u = c.uc
+    base = 0xc2db0000
+    try:
+        u.mem_map(base, 0x2000)
+    except Exception:
+        pass
+    r5_obj, ptr_blk, desc, params, mn_r3, mn_r4 = (base + i * 0x100 for i in range(6))
+    u.mem_write(r5_obj + 0x0c, words(ptr_blk))
+    u.mem_write(ptr_blk, words(desc))
+    # Stub 0x102D6EAA to return count=4
+    u.mem_write(0x102D6EAA, bytes.fromhex("04207047"))
+
+    def encode_main(w, h, mode):
+        u.mem_write(c.s + 64, words(mode))
+        blk = bytearray(184)
+        blk[0x18] = 1
+        struct.pack_into("<HH", blk, 0x1a, w, h)
+        struct.pack_into("<IIII", blk, 0x70, 0x8a600000, 0x8ba00000, w, w)
+        u.mem_write(params, bytes(blk))
+        c.call("view_crop_jpeg", c.s, params)
+
+    def check_hooks(sw, sh, ew, eh, *, raw=False):
+        u.mem_write(desc + 2, struct.pack("<HH", sw, sh))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.reg_write(R0 + 5, r5_obj)
+        u.emu_start(0x102B0850 | 1, 0x102B085C, count=5000)
+        assert u.reg_read(PC) == 0x102B085C
+        assert u.reg_read(SP) == STACK
+        assert u.reg_read(R0 + 1) == ew
+        assert u.reg_read(R0 + 6) == eh
+
+        u.mem_write(mn_r3, struct.pack("<HH", sw, sh))
+        u.mem_write(mn_r4, bytes([1 if raw else 0]))
+        u.mem_write(mn_r4 + 0x10, words(0x12340000))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.reg_write(R0, 0xdeadbeef)
+        u.reg_write(R0 + 3, mn_r3)
+        u.reg_write(R0 + 4, mn_r4)
+        u.emu_start(0x102D3934 | 1, 0x102D3940, count=5000)
+        assert u.reg_read(PC) == 0x102D3940
+        assert u.reg_read(SP) == STACK
+        got_w, got_h = struct.unpack("<HH", u.mem_read(mn_r3, 4))
+        assert (got_w, got_h) == ((sw, sh) if raw else (ew, eh))
+        assert u.reg_read(R0) == 3 + (4 << 3)
+        assert u.reg_read(R0 + 1) == 3
+        assert u.reg_read(R0 + 2) == 0x12340000
+
+    for mode, ew, eh in ((1, 5568, 2048), (3, 5568, 3120), (4, 3712, 3712), (0, 5568, 3712)):
+        encode_main(5568, 3712, mode)
+        check_hooks(5568, 3712, ew, eh)
+        if mode == 1:
+            # Mismatched descriptor and RAW entry pass through unchanged
+            check_hooks(4176, 2784, 4176, 2784)
+            check_hooks(5568, 3712, 5568, 2048, raw=True)
+
+
+def test_self_clearing_mask_and_overlay_without_hist(view):
+    """LiveView OSD commit (0x1032402E) self-clears stale mask pixels on LCD & EVF without histogram."""
+    c = view
+    _setup_scope_env(c)
+    u = c.uc
+    from unicorn import UC_HOOK_CODE
+    from zfc_prism.assembly import assemble
+    u.mem_write(c.s + 60, words(0, 0))  # scope=0 (histogram off)
+    # Load real C 1.81 bytes for 0x10324038..0x1032407B into Unicorn & stub inner helpers
+    from pathlib import Path
+    fw = Path(ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi").read_bytes()
+    u.mem_write(0x10324038, fw[0x10324038 - 0x10020000:0x1032407C - 0x10020000])
+    for stub in (0x10323E50, 0x10323DD4, 0x1032A6E8):
+        u.mem_write(stub, bytes.fromhex("7047"))  # bx lr
+    u.mem_write(0x1044C1DC, assemble("movs r0,#0x42; bx lr;", 0x1044C1DC))
+    # Map EVF framebuffer and install a single handle-aware 0x1021553E stub BEFORE first exec
+    ecw, ech, evf_fb = 960, 540, 0x14600000
+    for addr, size in ((evf_fb, ecw * ech * 4), (0xC2017000, 0x1000)):
+        try:
+            u.mem_map(addr, (size + 0xfff) & ~0xfff)
+        except Exception:
+            pass
+    lo_l, hi_l = OSD_FB & 0xffff, (OSD_FB >> 16) & 0xffff
+    lo_e, hi_e = evf_fb & 0xffff, (evf_fb >> 16) & 0xffff
+    u.mem_write(0x1021553E, assemble(
+        f"movw r1,#0x4321; movt r1,#0x8765; cmp r0,r1; beq is_evf;"
+        f"movw r0,#{lo_l}; movt r0,#{hi_l}; bx lr;"
+        f"is_evf: movw r0,#{lo_e}; movt r0,#{hi_e}; bx lr;",
+        0x1021553E,
+    ))
+
+    def run_commit(scr=0):
+        u.mem_write(0xC1825B01, bytes([scr]))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.emu_start(0x1032402E | 1, END, count=5_000_000)
+        assert u.reg_read(PC) == END
+        assert u.reg_read(SP) == STACK
+        assert u.reg_read(R0) == 0x42
+
+    _clear_osd(c)
+    # Seed opaque HUD icons in horizontal and vertical shaded areas
+    hud_pts = ((20, 20), (20, 240), (700, 460))
+    for hx, hy in hud_pts:
+        u.mem_write(OSD_FB + (hy * CW + hx) * 4, words(0xffffffff))
+
+    # XPAN: ch=480*2048//3712=264 -> cy0=108, cy1=372
+    u.mem_write(c.s + 64, words(1))
+    run_commit(0)
+    fb = _read_osd_words(c)
+    assert fb[108 * CW + 360] == 0xe8ffffff and fb[371 * CW + 360] == 0xe8ffffff
+    assert fb[10 * CW + 360] == 0xb8000000 and fb[240 * CW + 360] == 0
+    for hx, hy in hud_pts:
+        assert fb[hy * CW + hx] == 0xffffffff
+
+    # Simulate a widget clearing a transparent hole inside the shaded region; next commit re-shades it
+    u.mem_write(OSD_FB + (10 * CW + 360) * 4, words(0))
+    run_commit(0)
+    assert _read_osd_words(c)[10 * CW + 360] == 0xb8000000
+
+    # Switch to 16:9: ch=480*3120//3712=403 -> cy0=38, cy1=441; stale XPAN line at y=108 cleared!
+    u.mem_write(c.s + 64, words(3))
+    run_commit(0)
+    fb = _read_osd_words(c)
+    assert fb[38 * CW + 360] == 0xe8ffffff and fb[440 * CW + 360] == 0xe8ffffff
+    assert fb[108 * CW + 360] == 0
+    for hx, hy in hud_pts:
+        assert fb[hy * CW + hx] == 0xffffffff
+
+    # Switch to 1:1: cw=720*3712//5568=480 -> cx0=120, cx1=600; stale 16:9 line at y=38 cleared!
+    u.mem_write(c.s + 64, words(4))
+    run_commit(0)
+    fb = _read_osd_words(c)
+    assert fb[240 * CW + 120] == 0xe8ffffff and fb[240 * CW + 599] == 0xe8ffffff
+    assert fb[38 * CW + 360] == 0
+    for hx, hy in hud_pts:
+        assert fb[hy * CW + hx] == 0xffffffff
+
+    # Switch to OFF: zero mask pixels remain anywhere; HUD preserved!
+    u.mem_write(c.s + 64, words(0))
+    run_commit(0)
+    fb = _read_osd_words(c)
+    assert 0xb8000000 not in fb and 0xe8ffffff not in fb
+    for hx, hy in hud_pts:
+        assert fb[hy * CW + hx] == 0xffffffff
+
+    # EVF commit path (scr == 1) through 0x1032402E with SCR_DIM still 720x480
+    u.mem_write(0xC1823D9C + 16, words(0x87654321))
+    u.mem_write(0xC2017738, bytes(12))
+    u.mem_write(evf_fb, bytes(ecw * ech * 4))
+    u.mem_write(c.s + 64, words(1))
+    run_commit(1)
+    efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
+    assert efb[20 * ecw + 480] == 0xb8000000
+    assert efb[20 * ecw + 100] == 0
+    assert not any(efb[y * ecw + x] for y in range(484, 529) for x in range(ecw))
+
+
+def test_evf_scope_and_mask(view):
+    """EVF (screen==1, 960x540) uses pipe 0x20140000, EVF hist rect, viewport 0xC2017738 & flush(1)."""
+    c = view
+    _setup_scope_env(c)
+    u = c.uc
+    ecw, ech = 960, 540
+    evf_fb = 0x14600000
+    flush_log = 0xc2dc0000
+    for addr, size in (
+        (evf_fb, ecw * ech * 4),
+        (0xc2017000, 0x1000),
+        (flush_log, 0x1000),
+    ):
+        try:
+            u.mem_map(addr, (size + 0xfff) & ~0xfff)
+        except Exception:
+            pass
+
+    from unicorn import UC_HOOK_CODE
+    from zfc_prism.assembly import assemble
+    lo_f, hi_f = flush_log & 0xffff, (flush_log >> 16) & 0xffff
+    # Record r0 passed to VIEW_FLUSH_FN (0x1044ddf2) and return 0
+    u.mem_write(0x1044ddf2, assemble(
+        f"movw r1,#{lo_f}; movt r1,#{hi_f}; str r0,[r1]; movs r0,#0; bx lr;", 0x1044ddf2
+    ))
+    lo_b, hi_b = evf_fb & 0xffff, (evf_fb >> 16) & 0xffff
+    u.mem_write(0x1021553e, assemble(
+        f"movw r0,#{lo_b}; movt r0,#{hi_b}; bx lr;", 0x1021553e
+    ))
+
+    # Configure EVF screen=1, handle at +16, SCR_DIM stays 720x480 (real HW behavior of 0x1044B652!),
+    # pipe 0x20140000 ONLY (LCD pipe off)
+    u.mem_write(0xc1825b01, bytes([1]))
+    u.mem_write(0xc1823d9c + 16, words(0x87654321))
+    u.mem_write(SCR_DIM, struct.pack("<2H", 720, 480))
+    u.mem_write(HIST_ENTRY + 0x12, struct.pack("<4h", 617, 316, 817, 417))
+    u.mem_write(0x20144000 + 0x1200, words(0))
+    u.mem_write(0x20140000 + 0x1200, words(1))
+    u.mem_write(0x20140000 + 0x110, words(1))
+    u.mem_write(0x20140000 + 0x200, words(0x10300100))
+    u.mem_write(0x20140000 + 0x204, words(W | (H << 16)))
+    u.mem_write(0x20140000 + 0x260, words(2 << 16))
+    u.mem_write(0x20140000 + 0x210 + 8, words(LV_Y_DEFAULT))
+    u.mem_write(0x20140000 + 0x220 + 8, words(LV_UV_DEFAULT))
+    u.mem_write(0x20140000 + 0x240, words(YS))
+    u.mem_write(0x20140000 + 0x250, words(US))
+
+    # Case A: 0xC2017738 empty -> fallback active rect (132, 15)-(828, 479), bottom bar untouched
+    u.mem_write(0xc2017738, bytes(12))
+    u.mem_write(evf_fb, bytes(ecw * ech * 4))
+    u.mem_write(flush_log, words(0xdead))
+    u.mem_write(c.s + 60, words(1, 1))  # RGB + XPAN
+    _run_hist_hook(c, expect_handled=True)
+    assert c.read(flush_log)[0] == 1
+    efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
+    # Scope drawn inside EVF hist rect (617,316)-(817,417)
+    assert any(efb[y * ecw + x] in (0xff3030ff, 0xff30e830, 0xffff6030)
+               for y in range(317, 416) for x in range(618, 816))
+    # Mask inside fallback (132,15)-(828,479); bottom bar y=484..528 untouched
+    assert efb[20 * ecw + 480] == 0xb8000000
+    assert efb[20 * ecw + 100] == 0
+    assert not any(efb[y * ecw + x] for y in range(484, 529) for x in range(ecw))
+
+    # Case B: Live viewport at 0xC2017738 with real sensor source dims (5568, 3712, 100, 20, 860, 480)
+    u.mem_write(0xc2017738, struct.pack("<6h", 5568, 3712, 100, 20, 860, 480))
+    u.mem_write(evf_fb, bytes(ecw * ech * 4))
+    # Reset mask_state via menu/direct write, then re-draw XPAN inside live viewport
+    u.mem_write(c.s + 140, words(0))
+    u.mem_write(c.s + 60, words(0, 1))
+    _run_hist_hook(c, expect_handled=False)
+    efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
+    assert efb[25 * ecw + 100] == 0xb8000000 and efb[25 * ecw + 99] == 0
+    assert efb[25 * ecw + 859] == 0xb8000000 and efb[25 * ecw + 860] == 0
+
+    # Case B2: ry1 = 500 > 484 falls back safely to (132, 15, 696, 464) keeping bottom bar clean
+    u.mem_write(0xc2017738, struct.pack("<6h", 5568, 3712, 100, 20, 860, 500))
+    u.mem_write(evf_fb, bytes(ecw * ech * 4))
+    u.mem_write(c.s + 140, words(0))
+    u.mem_write(c.s + 60, words(0, 1))
+    _run_hist_hook(c, expect_handled=False)
+    efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
+    assert efb[20 * ecw + 132] == 0xb8000000 and efb[20 * ecw + 131] == 0
+    assert not any(efb[y * ecw + x] for y in range(484, 529) for x in range(ecw))
+
+    # Case C: HDMI screen=2 falls back natively
+    u.mem_write(0xc1825b01, bytes([2]))
+    u.mem_write(c.s + 60, words(1, 1))
+    _run_hist_hook(c, expect_handled=False)
+
+
+def test_playback_hooks_m152g(view):
+    """M15.2g still-index (0x102B0454) + all 5 Playback preview/SOF/buffer hooks."""
+    c = view
+    u = c.uc
+    from unicorn import UC_HOOK_CODE
+    from zfc_prism.assembly import assemble
+    base = 0xc2dd0000
+    try:
+        u.mem_map(base, 0x4000)
+    except Exception:
+        pass
+    log_w, log_h, pb_r4, pb_desc, out_wh, si_r4, si_r6, params, entry = (
+        base + i * 0x100 for i in range(9)
+    )
+    # Use pb_desc + 0x400 for real offset 0x398..0x39e
+    pb_desc = base + 0x1000
+    u.mem_write(pb_r4 + 0x0c, words(pb_desc))
+
+    def stub_store(addr, dst):
+        lo, hi = dst & 0xffff, (dst >> 16) & 0xffff
+        u.mem_write(addr, assemble(f"movw r2,#{lo}; movt r2,#{hi}; str r1,[r2]; bx lr;", addr))
+
+    def stub_ret_mem(addr, src):
+        lo, hi = src & 0xffff, (src >> 16) & 0xffff
+        u.mem_write(addr, assemble(f"movw r2,#{lo}; movt r2,#{hi}; ldr r0,[r2]; bx lr;", addr))
+
+    # 1) 0x102B0454 (still_index)
+    stub_store(0x1037867E, log_w)
+    stub_store(0x10378688, log_h)
+    u.mem_write(c.s + 64, words(1))  # XPAN
+    blk = bytearray(184)
+    blk[0x18] = 1
+    struct.pack_into("<HH", blk, 0x1a, 5568, 3712)
+    struct.pack_into("<IIII", blk, 0x70, 0x8a600000, 0x8ba00000, 5568, 5568)
+    u.mem_write(params, bytes(blk))
+    c.call("view_crop_jpeg", c.s, params)
+    u.mem_write(si_r6, struct.pack("<HH", 5568, 3712))
+    for is_raw, exp in ((0, (5568, 2048)), (1, (5568, 3712))):
+        u.mem_write(si_r4, bytes([is_raw]))
+        u.mem_write(log_w, words(0))
+        u.mem_write(log_h, words(0))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.reg_write(R0 + 4, si_r4)
+        u.reg_write(R0 + 6, si_r6)
+        u.reg_write(R0 + 10, entry)
+        u.emu_start(0x102B0454 | 1, 0x102B0468, count=5000)
+        assert u.reg_read(PC) == 0x102B0468
+        assert u.reg_read(SP) == STACK
+        assert u.reg_read(R0 + 4) == si_r4
+        assert (c.read(log_w)[0], c.read(log_h)[0]) == exp
+
+    # 2) 0x1033FB00 (pb_prev_std) & 3) 0x1033FB80 (pb_prev_ext)
+    def run_prev(site, caller, area, small, mw, mh, *, is_raw=0):
+        u.mem_write(pb_r4 + 4, bytes([is_raw]))
+        u.mem_write(pb_desc + 0x398, struct.pack("<HH", mw, mh))
+        u.mem_write(out_wh, words(0))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, caller)
+        u.reg_write(R0, out_wh)
+        u.reg_write(R0 + 1, area)
+        u.reg_write(R0 + 2, small)
+        u.reg_write(R0 + 4, pb_r4)
+        stock_end = (0x1033FB34 if site == 0x1033FB00 else 0x1033FBBC) if small == 0 else site + 10
+        # Stop at either caller (with LSB cleared) or stock resume
+        def stop_hook(uc, addr, size, _):
+            if addr in (caller & ~1, stock_end):
+                uc.emu_stop()
+        h = u.hook_add(UC_HOOK_CODE, stop_hook)
+        try:
+            u.emu_start(site | 1, 0, count=5000)
+        finally:
+            u.hook_del(h)
+        return u.reg_read(PC), u.reg_read(SP), struct.unpack("<HH", u.mem_read(out_wh, 4)), u.reg_read(R0 + 4)
+
+    std_cases = (
+        (5568, 2048, (640, 224), (1620, 592)),
+        (5568, 2368, (640, 272), (1620, 688)),
+        (5568, 3120, (640, 352), (1620, 896)),
+        (3712, 3712, (416, 416), (1072, 1072)),
+    )
+    for mw, mh, s_exp, l_exp in std_cases:
+        for caller in (0x1033FEB9, 0x103464BF, 0x103464F7):
+            pc, sp, got, r4 = run_prev(0x1033FB00, caller, 1, 1, mw, mh)
+            assert (pc, sp, got, r4) == (caller & ~1, STACK, s_exp, pb_r4)
+            pc, sp, got, r4 = run_prev(0x1033FB00, caller, 1, 0, mw, mh)
+            assert (pc, sp, got, r4) == (caller & ~1, STACK, l_exp, pb_r4)
+    # Fallthroughs: native 1:1 (area=3), RAW, stock DX, non-whitelisted caller
+    for args in ((0x1033FEB9, 3, 1, 3712, 3712, 0),
+                 (0x1033FEB9, 1, 1, 5568, 2048, 1),
+                 (0x1033FEB9, 1, 1, 5568, 3712, 0),
+                 (0x1033FEB9, 1, 0, 5568, 3712, 0),
+                 (0x10331235, 1, 1, 5568, 2048, 0)):
+        caller, area, small, mw, mh, raw = args
+        pc, sp, _, r4 = run_prev(0x1033FB00, caller, area, small, mw, mh, is_raw=raw)
+        assert pc == (0x1033FB34 if small == 0 else 0x1033FB0A)
+        assert sp == STACK - 12 and r4 == pb_r4  # displaced push {r4,r5,lr}
+    # Extended 0x1033FB80: XPAN handled, 3712x3712 falls through (no native 1:1 collision)
+    pc, sp, got, r4 = run_prev(0x1033FB80, 0x1033FE3B, 1, 1, 5568, 2048)
+    assert (pc, sp, got, r4) == (0x1033FE3A, STACK, (640, 224), pb_r4)
+    pc, sp, got, r4 = run_prev(0x1033FB80, 0x10346455, 1, 0, 5568, 2048)
+    assert (pc, sp, got, r4) == (0x10346454, STACK, (1620, 592), pb_r4)
+    pc, sp, _, r4 = run_prev(0x1033FB80, 0x10346415, 1, 1, 3712, 3712)
+    assert pc == 0x1033FB8A and sp == STACK - 8 and r4 == pb_r4
+
+    # 4) 0x1033F85A (pb_sof)
+    sof_r5 = base + 0x500
+    u.mem_write(sof_r5 + 0x34, words(pb_desc))
+    for mw, mh, exp_w, exp_h, aw, ah, ok in (
+        (5568, 2048, 1620, 1080, 1620, 592, True),
+        (5568, 2048, 640, 424, 640, 224, True),
+        (5568, 2048, 1620, 1080, 123, 456, False),
+    ):
+        u.mem_write(pb_desc + 0x398, struct.pack("<HHHH", mw, mh, exp_w, exp_h))
+        u.mem_write(STACK + 0x10, words(aw, ah))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.reg_write(R0 + 5, sof_r5)
+        u.reg_write(R0 + 4, 0x5555)
+        target = 0x1033F874 if ok else 0x1033F870
+        def stop_sof(uc, addr, size, _):
+            if addr in (0x1033F870, 0x1033F874):
+                uc.emu_stop()
+        h = u.hook_add(UC_HOOK_CODE, stop_sof)
+        try:
+            u.emu_start(0x1033F85A | 1, 0, count=5000)
+        finally:
+            u.hook_del(h)
+        assert u.reg_read(PC) == target
+        assert u.reg_read(SP) == STACK
+        assert u.reg_read(R0 + 4) == 0x5555
+        if ok:
+            assert struct.unpack("<HH", u.mem_read(pb_desc + 0x39c, 4)) == (aw, ah)
+
+    # 5) 0x1034448C (pb_buf1) & 6) 0x10344A48 (pb_buf2)
+    # 6-byte stubs reading entry+0 (raw_area), entry+4 (mw), entry+8 (mh) — no 10-byte overlap!
+    u.mem_write(0x103786CC, assemble("ldr r0,[r0,#0]; bx lr;", 0x103786CC))
+    u.mem_write(0x10378678, assemble("ldr r0,[r0,#4]; bx lr;", 0x10378678))
+    u.mem_write(0x10378682, assemble("ldr r0,[r0,#8]; bx lr;", 0x10378682))
+    for raw_area, mw, mh, exp_custom in (
+        (9, 5568, 2048, (640, 640, 640, 224, 640, 224)),
+        (9, 3712, 3712, (416, 416, 416, 416, 416, 416)),
+        (9, 5568, 3712, None),
+        (11, 3712, 3712, None),
+    ):
+        u.mem_write(entry, words(raw_area, mw, mh))
+        u.mem_write(STACK + 0x44, words(entry))
+        u.mem_write(STACK + 0x0e, bytes(12))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.reg_write(R0 + 4, 0x7777)
+        def stop_b1(uc, addr, size, _):
+            if addr in (0x10344508, 0x10344498):
+                uc.emu_stop()
+        h = u.hook_add(UC_HOOK_CODE, stop_b1)
+        try:
+            u.emu_start(0x1034448C | 1, 0, count=5000)
+        finally:
+            u.hook_del(h)
+        assert u.reg_read(SP) == STACK and u.reg_read(R0 + 4) == 0x7777
+        if exp_custom:
+            assert u.reg_read(PC) == 0x10344508
+            assert struct.unpack("<6H", u.mem_read(STACK + 0x0e, 12)) == exp_custom
+        else:
+            assert u.reg_read(PC) == 0x10344498
+            assert u.reg_read(R0) == 0x1e0 and u.reg_read(R0 + 1) == raw_area - 3
+
+        u.mem_write(STACK + 0x18, words(entry))
+        u.reg_write(SP, STACK)
+        u.reg_write(LR, END | 1)
+        u.reg_write(R0 + 4, 0x8888)
+        u.emu_start(0x10344A48 | 1, 0x10344A54, count=5000)
+        assert u.reg_read(PC) == 0x10344A54 and u.reg_read(SP) == STACK
+        assert u.reg_read(R0 + 4) == 0x8888
+        assert u.reg_read(R0) == 0x1e0
+        assert u.reg_read(R0 + 2) == (0 if exp_custom else raw_area)

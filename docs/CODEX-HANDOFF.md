@@ -1,15 +1,38 @@
-# Nikon Z fc C 1.81 · M15.2e 已装卡待实测
+# Nikon Z fc C 1.81 · M16 Batch 2 已三层验证并装卡待实测
 
 Read **only this file** at startup. Work directly in `/home/ptp/Projects/ZFC/zfc-prism-main`.
 
-## M15.2e · 2026-12-23 电子取景器回退原厂，已写卡卸载
-- LCD 720×480 自绘，其他输出回退。卡上 8145 早于 2d 启动，新版回放尚未验证。下次看新 JPEG、96 B VIEWLOG 和眼感应切换反馈，见 [M15-VIEW](M15-VIEW.md)。
-- fast_gate.py m15 定向 2 项与一次 QEMU 通过。195644 B，SHA-256 `204fdc2476dc41544c76782e93f26db6e1ae87477f76d501fbbb3cf2c50eea7e`。旧包 WL.25P，旧日志 WL.25L。
+## M16 Batch 2 · 2026-12-23 统一照片效果条带 + 创意色彩 NP3，已写卡卸载
+- **产物**：`outputs/phase4/m16/WL.PAT`（**`438,128` B**，SHA-256 `e9ade53e2130a1f4578424d9701923b19dc7353c6af47da91fbab5437f4aa638`）。
+- **验证**：`/usr/bin/python3 tools/fast_gate.py m16` **L0+L1+L2+L3 全通**（`unmodeled=0`、`copy_reject=0`、6 屏严格无缺字、`FXCFG.BIN` 持久化）；`fast_gate.py m15 --skip-qemu` 字节级不变（`199,172` B、`b6e820813ba77daa27731fe63fa51fa229fb0fe6d213e3e6d73ce6b034b7af6f`）；`tools/pc_sim_m16.py --yf4 outputs/phase4/m16/np3/B01.YF4` 已生成 3×3 效果图与 MIPU 审计报告。**尚待真机 2 分钟抽检。**
+- **SD 卡 `5AD1-6B03`（`/dev/sda1`）状态**：已部署并安全卸载；旧包备份 `ZFC/WL.28P` / `ZFC/WL.28L`，本地归档 `outputs/phase4/m16/before-m16/`；已写入 8 个 1 KiB Direct-ISP `.YF4` 预设至 `ZFC/NP3/B01..B08.YF4`（`filmic`, `japanesque-fil`, `air-green`, `pale-tale`, `vintage-flash`, `cafe-cat`, `teal-orange`, `vibrant-2383`）；22 项用户文件/目录校验无损。
+- **关键修复**：
+  1. `src/media/photo_fx.h` + `src/zfc_prism/loader/photo_fx.py`：`cfg_wire[32]`（`sizeof(fx_state)=320`）+ 64B 对齐，修复保存配置时越界清零 `np3_box->slot/gen`。
+  2. `src/zfc_prism/platform/fonts.py` + `tests/test_m16.py::test_m16_hans_font_coverage`：静态解析 `HANS_FONT=2`（`0x107D4788`, 849 字形），替换缺字 `云胶颗粒样橙`；`zfc_menu.c` 中动态 ASCII 槽位改走 `put_ascii_p` + 清 `wide_mask`（修复 `'/Y/j/q/w`）。
+- **文档与工具**：[M16-BATCH2.md](M16-BATCH2.md) · [PC-TESTING-GUIDE.md](PC-TESTING-GUIDE.md) · `tools/{convert_np3.py,pc_sim_m16.py,deploy_sd.py}`。
+- **下一步（Batch 1 整批速胜，直接对照 `.local/wonder-lantern-z30` 移植）**：
+  1. `bitrate-slowmo-uncap`（视频码率 / 慢动作解锁）
+  2. `video-rot`（视频旋转元数据）
+  3. `nef-menu`（NEF 压缩选项）
+  4. `red-night`（夜间红光 UI）
+  5. `mtp-fast`（MTP 传输加速）
+  6. `af-frame-colour`（对焦框颜色）
+  先一次映射齐整批 Z fc C 1.81 钩子 + 补 L0/L2/PC 端单测 → `fast_gate.py` 过关后整批交付，禁止微版本拆分。
 
-## M15.2d · 2026-12-23 已装卡，待验证 EXIF 与缩略图
-- [实机证据与上机步骤](M15-VIEW.md) · M15.1 焦距和直方图叠加、M15.2b RGB 已通过。M15.2c 的 102Z_FC_/DSC_8142..8145 主图和两级预览均已裁切，EXIF 与 160×120 缩略图仍为原构图。无新 VIEWLOG.BIN。
-- M15.2d 同步 0x102D2AD8、0x102D2AF6 的 EXIF 尺寸并为缩略图加边。定向 2 项与一次 QEMU 通过。195752 B，SHA-256 `d16176a219a74d4133d2f23eafb097e0076aa6d7b78ccf9c5b0d3ae659cd614b`。旧包 WL.24P。
-- 下次按 DCIM 目录和时间定位新照片，核对 JPEG SOF、EXIF、缩略图与机内回放。卡上存在重名照片。
+## 0. 开发纪律更新（2026-12-23 · 禁止重复造轮子与过度拆分）
+- **禁止重复造轮子**：`WonderLantern/wonder-lantern-z30`（commit `697a78a`）已只读克隆至忽略目录 `.local/wonder-lantern-z30`（严禁提交到 Git）。凡 Z30 已实现的功能，开工前必须先读对应源码与完整钩子清单，在遵循协议并保留原始版权/SPDX 声明（MIT / Wonder Lantern Community License / MIT-NC 见其 `THIRD_PARTY_NOTICES.md`）的前提下直接代码级对照移植并重定位到 Z fc C 1.81，仅补齐 Z fc 独有的 EVF 与实体拨盘差异。
+- **禁止拆得太碎**：严禁再拆出只挂一半钩子的微版本（`v1/v2/v3`、`a–g`）或为单次微调写长篇过程文档、让用户反复插拔卡；必须先一次映射齐整批全部固件钩子，离线跑通 `fast_gate.py` 三层验证后整批交付。
+- **当前主攻批次**：优先冲**第二批（照片特效统一条带：LUT 强度 0–100%、16 槽、黑柔/白柔 `soft-focus`、胶片颗粒 `film-grain`、日期水印 `date-stamp`、云创色彩 `cloud_np3`）**；完成后再整批推进第一批速胜项（视频码率/慢动作解锁、视频旋转、NEF 压缩、夜间红光、MTP 加速、对焦框颜色）。
+
+## M15.2g · 2026-12-23 回放全链路与实时 OSD 提交修复，已写卡卸载
+- 修复 M15.2f 实测无效的 4 个根因：补挂普通拍照文件索引 `0x102B0454`；挂齐 5 处回放预览/SOF/缓冲钩子（`0x1033FB00`/`0x1033FB80`/`0x1033F85A`/`0x1034448C`/`0x10344A48`）放行并正确缩放裁切 `MP[1]`/`MP[2]`（跳过 RAW 与原生 1:1）；EVF 不再调用恒返回 `720×480` 的 `0x1044B652`，`0xC2017738` 取消 `sw==cw && sh==ch` 并限 `ry1<=484`；移除失活 `0x1032A56C`，改为包裹 LCD/EVF 同步 OSD 提交 `0x1032402E` 后执行 `view_mask_overlay`。见 [M15-VIEW](M15-VIEW.md)。
+- `fast_gate.py m15` 三层全通（L2 `tests/test_m15.py` 12 项 + L3 QEMU）。`199,172` B，SHA-256 `b6e820813ba77daa27731fe63fa51fa229fb0fe6d213e3e6d73ce6b034b7af6f`。旧包 `WL.27P`，旧日志 `WL.27L`。待实机复测相册尺寸/比例与 LCD/EVF 取景框。
+
+## M15.2f · 2026-12-23 历史包（已由 M15.2g 取代）
+- `197,448` B，SHA-256 `8c067dd8957dd40efda271716d542a1f8ad731358815575b15b6874b3fce1c8c`；旧包 `WL.26P`，旧日志 `WL.26L`。实测 `MN16` 已修为 `5568×2048`，但相册回放与 LCD/EVF 取景框仍受上述 4 处根因影响。
+
+## M15.2d–e · 历史基线
+- M15.2e (`195,644` B, `WL.25P`) / M15.2d (`195,752` B, `WL.24P`) 均已被 M15.2g 取代。
 - [双工作区分工](PARALLEL.md) · Codex 用 zfc-prism-main，Antigravity 用 zfc-prism-agy。由主目录合并并写卡。
 
 ## M14.1 · 普通拍照触发修复，用户已确认实机生效

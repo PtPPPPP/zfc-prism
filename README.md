@@ -114,8 +114,23 @@ python -m zfc_prism analyze-nor --nor outputs/diag/NORBOOT.BIN --diag outputs/di
 - **固件研究** · [C 1.81 地址与符号表](docs/ZFC-C181-ADDRESS-MAP.md) · [NOR 引导区只读研究](docs/SAPP-RECOVERY-PLAN.md)
 - **项目进度** · [路线图](docs/ROADMAP.md) · [开发交接记录](HANDOFF.md)
 
+## 开发复盘与提速策略（对照 Wonder Lantern Z30）
+
+对照 [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30)（同为 EXPEED 6 平台），截至 2026-12-23，本项目在功能覆盖和迭代速度上明显落后。复盘定位出 **4 个直接根因**：
+
+1. **未先对照 Z30 源码一次性映射完整钩子清单**：单个功能拆开盲摸试错，例如 M15.2 的画幅裁切、EXIF、相册回放与 EVF 叠加先后历经 7 轮插拔卡迭代，才在 M15.2g 补齐回放 5 处钩子与 LCD/EVF 提交入口。
+2. **早期自我设限“完全独立重写”，重复造轮子**：照片统一条带管线、回放/裁切协同、柔焦/颗粒/水印及 IMU/FIFO 采集等通用逻辑没有直接参考已成熟实现。
+3. **开发拆得过碎、过程开销过高**：大量微版本碎片（`v1/v2/v3`、`a–g`）、单点装卡和冗长过程文档，让物理插拔卡往返成为最大进度瓶颈。
+4. **优先级倒置**：过早死磕受 Z fc 独有 EVF 影响最重的实时 OSD 叠加层，而未先整批收割高复用功能。
+
+### 落地的提速方案
+
+1. **按开源协议做代码级对照移植**：已将 `WonderLantern/wonder-lantern-z30` 只读克隆至 Git 忽略目录 `.local/wonder-lantern-z30/`，严格核对并遵守各文件对应协议（保留版权、署名与许可证文本），直接对照其架构、算法与完整钩子清单移植并重定位到 Z fc C 1.81，仅补齐 Z fc 独有的 **EVF 与实体拨盘**差异。
+2. **整批开发、整批验证、整批上机**：停掉只挂一半钩子的微版本拆分与冗余过程文档；开工前先一次找齐整批全部固件钩子，离线跑通 `tools/fast_gate.py` 三层验证后一次性交付实测。
+3. **当前优先批次（第二批 · 照片特效统一条带）**：对照 Z30 `features/photo/pipeline.py` 与 `modules/`，将现有双核照片管线升级为单次条带管线，一次性接齐 **LUT 强度（0–100%）+ 16 槽 + 黑柔/白柔（Soft Focus）+ 胶片颗粒（Film Grain）+ 日期水印（Date Stamp）+ 云创色彩（NP3 Direct-ISP）**；随后再整批推进第一批速胜项（视频码率/慢动作解锁、视频旋转元数据、NEF 压缩菜单、夜间红光、MTP 加速、对焦框颜色）。
+
 ## 致谢与许可
 
-SD 卡扩展的设计参考了 [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30)。两个项目面向不同机型，固件和卡文件不能混用。
+SD 卡扩展与照片/显示管线设计参考并对照移植自 [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30)（两个项目面向不同机型，固件和卡文件不能混用）。按其 `THIRD_PARTY_NOTICES.md` 与文件头声明：其通用源码采用 **MIT License**；照片管线、柔焦、胶片颗粒、日期水印与云创色彩运行时等文件采用 **Wonder Lantern Community License**（免费使用、修改与分发，禁止收费分发，公开衍生版需保留同许可源码与版权声明）；`cloud_np3` 的离线 Flexible Color 白盒引擎及参数资产采用 **MIT Non-Commercial License**（仅限非商业用途）。
 
-本项目采用 [GNU GPL v3](LICENSE) 许可，由社区独立开发，与尼康官方无关。
+本仓库原有代码采用 [GNU GPL v3](LICENSE) 许可，引入或移植的外部文件均须保留原始 SPDX 标识、版权与许可证文本；本项目由社区独立开发，与尼康官方无关。

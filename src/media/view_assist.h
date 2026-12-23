@@ -42,6 +42,9 @@ struct view {
     U thumb_buf;
     volatile U seen_screens, native_draws, last_canvas, exif_main, exif_count;
     U layout_screen;
+    U mask_state;
+    volatile U idx_count;
+    volatile U pb_hits;
     uint8_t buffer[160]; /* 96 bytes even after aligning to a cache line */
 };
 _Static_assert(offsetof(struct view,zebra)==8 && offsetof(struct view,pages)==12,"view hooks");
@@ -152,8 +155,11 @@ static int view_probe_base(struct view *v, U base, struct lv_plane *pl) {
     return 1;
 }
 
-/* Only sample the LCD controller. Never scan other outputs during a handoff. */
-static int view_find_plane(struct view *v, struct lv_plane *pl) {
+/* Only probe the display pipe owned by the active panel. Never probe 0x20148000. */
+static int view_find_plane(struct view *v, U scr, struct lv_plane *pl) {
+    if (scr == 1u) {
+        if (view_probe_base(v, 0x20140000u, pl)) return 1;
+    }
     if (view_probe_base(v, 0x20144000u, pl)) return 1;
     v->plane_misses++;
     return 0;
@@ -220,35 +226,69 @@ static U view_rgb_blend(U bits) {
     return 0u;
 }
 
-static void view_draw_mask(volatile U *fb, U cw, U ch, U mask) {
-    /* 3:2 active image area inside canvas */
-    U ix0 = 0u, iy0 = 0u, iw = cw, ih = ch;
-    if (cw * 2u > ch * 3u) {
-        iw = (ch * 3u) / 2u;
-        ix0 = (cw - iw) >> 1;
-    } else if (cw * 2u < ch * 3u) {
-        ih = (cw * 2u) / 3u;
-        iy0 = (ch - ih) >> 1;
+static void view_active_rect(U scr, U cw, U ch, U *ix0, U *iy0, U *iw, U *ih) {
+    if (scr == 1u) {
+        /* C 1.81 EVF live-view viewport at 0xC2017738: 6 int16_t (src_w, src_h, rx0, ry0, rx1, ry1) */
+        U sw = (U)HALF(0xc2017738u);
+        U sh = (U)HALF(0xc201773au);
+        int rx0 = (int)(int16_t)HALF(0xc201773cu);
+        int ry0 = (int)(int16_t)HALF(0xc201773eu);
+        int rx1 = (int)(int16_t)HALF(0xc2017740u);
+        int ry1 = (int)(int16_t)HALF(0xc2017742u);
+        if (sw >= 320u && sh >= 240u && rx0 >= 0 && ry0 >= 0 &&
+            rx1 > rx0 && ry1 > ry0 && (U)rx1 <= cw && (U)ry1 <= 484u &&
+            (U)(rx1 - rx0) >= 320u && (U)(ry1 - ry0) >= 240u) {
+            *ix0 = (U)rx0;
+            *iy0 = (U)ry0;
+            *iw = (U)(rx1 - rx0);
+            *ih = (U)(ry1 - ry0);
+            return;
+        }
+        /* Fallback 3:2 active area inside 960x540 EVF, clear of bottom bar (y=484..528) */
+        *ix0 = 132u; *iy0 = 15u; *iw = 696u; *ih = 464u;
+        return;
     }
+    *ix0 = 0u; *iy0 = 0u; *iw = cw; *ih = ch;
+}
+
+static void view_clear_mask_pixels(volatile U *fb, U cw, U ch, U ix0, U iy0, U iw, U ih) {
+    U ix1 = ix0 + iw, iy1 = iy0 + ih;
+    if (ix1 > cw) ix1 = cw;
+    if (iy1 > ch) iy1 = ch;
+    for (U y = iy0; y < iy1; y++) {
+        volatile U *row = fb + y * cw;
+        for (U x = ix0; x < ix1; x++) {
+            U px = row[x];
+            if (px == VIEW_MASK_SHADE || px == VIEW_MASK_LINE) row[x] = 0u;
+        }
+    }
+}
+
+static void view_draw_mask_rect(volatile U *fb, U cw, U ix0, U iy0, U iw, U ih, U mask) {
     U cx0 = ix0, cy0 = iy0, cx1 = ix0 + iw, cy1 = iy0 + ih;
     U horiz = 1u;
+    /* Exact JPEG-aligned crop fractions for 5568x3712 outputs */
     if (mask == 1u) {
-        U ch_c = (iw * 24u) / 65u;
-        cy0 = iy0 + ((ih - ch_c) >> 1);
-        cy1 = cy0 + ch_c;
+        U ch_c = view_udiv(ih * 2048u, 3712u);
+        if (ch_c < ih && ch_c >= 2u) {
+            cy0 = iy0 + ((ih - ch_c) >> 1);
+            cy1 = cy0 + ch_c;
+        }
     } else if (mask == 2u) {
-        U ch_c = (iw * 100u) / 235u;
-        cy0 = iy0 + ((ih - ch_c) >> 1);
-        cy1 = cy0 + ch_c;
+        U ch_c = view_udiv(ih * 2368u, 3712u);
+        if (ch_c < ih && ch_c >= 2u) {
+            cy0 = iy0 + ((ih - ch_c) >> 1);
+            cy1 = cy0 + ch_c;
+        }
     } else if (mask == 3u) {
-        U ch_c = (iw * 9u) / 16u;
-        if (ch_c < ih) {
+        U ch_c = view_udiv(ih * 3120u, 3712u);
+        if (ch_c < ih && ch_c >= 2u) {
             cy0 = iy0 + ((ih - ch_c) >> 1);
             cy1 = cy0 + ch_c;
         }
     } else if (mask == 4u) {
-        U cw_c = ih;
-        if (cw_c < iw) {
+        U cw_c = view_udiv(iw * 3712u, 5568u);
+        if (cw_c < iw && cw_c >= 2u) {
             cx0 = ix0 + ((iw - cw_c) >> 1);
             cx1 = cx0 + cw_c;
         }
@@ -285,6 +325,69 @@ static void view_draw_mask(volatile U *fb, U cw, U ch, U mask) {
             if ((vr & 0xff000000u) == 0u || vr == VIEW_MASK_SHADE) row[cx1 - 1u] = VIEW_MASK_LINE;
         }
     }
+}
+
+/* Self-clearing framing mask tracked per panel (bits 0..3 LCD, bits 4..7 EVF). */
+static void view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch) {
+    U shift = scr * 4u;
+    U old_m = (v->mask_state >> shift) & 0xfu;
+    U new_m = (v->mask > 0u && v->mask <= 4u) ? v->mask : 0u;
+    if (old_m == 0u && new_m == 0u) return;
+    U ix0 = 0u, iy0 = 0u, iw = cw, ih = ch;
+    view_active_rect(scr, cw, ch, &ix0, &iy0, &iw, &ih);
+    if (old_m != 0u && old_m != new_m) {
+        view_clear_mask_pixels(fb, cw, ch, ix0, iy0, iw, ih);
+    }
+    if (new_m != 0u) {
+        view_draw_mask_rect(fb, cw, ix0, iy0, iw, ih, new_m);
+    }
+    U state = v->mask_state & ~(0xfu << shift);
+    state |= (new_m << shift);
+    v->mask_state = state;
+}
+
+static volatile U *view_get_canvas(struct view *v, U *scr_out, U *cw_out, U *ch_out) {
+    U scr = view_screen(v);
+    if (scr > 1u) {
+        v->native_draws++;
+        v->fail_stage = 7u;
+        return 0;
+    }
+    U cw = 0u, ch = 0u, handle_off = 4u;
+    if (scr == 1u) {
+        cw = 960u;
+        ch = 540u;
+        handle_off = 16u;
+    } else {
+        U dimp = CALL1(VIEW_SCR_FN, 0u);
+        if (!dimp) { v->fail_stage = 3u; return 0; }
+        cw = HALF(dimp);
+        ch = HALF(dimp + 2u);
+        if (cw != 720u || ch != 480u) {
+            v->last_canvas = cw | (ch << 16);
+            v->native_draws++;
+            v->fail_stage = 3u;
+            return 0;
+        }
+    }
+    v->last_canvas = cw | (ch << 16);
+    U handle = RD(VIEW_DISP_CTX + handle_off);
+    if (!handle) {
+        v->native_draws++;
+        v->fail_stage = 3u;
+        return 0;
+    }
+    U fb_addr = CALL1(VIEW_FB_FN, handle);
+    v->last_fb = fb_addr;
+    if (!view_valid_va(fb_addr, cw * ch * 4u) || BYTE(VIEW_SCR_ADDR) != scr ||
+        RD(VIEW_DISP_CTX + handle_off) != handle) {
+        v->fail_stage = 4u;
+        return 0;
+    }
+    *scr_out = scr;
+    *cw_out = cw;
+    *ch_out = ch;
+    return (volatile U *)(uintptr_t)fb_addr;
 }
 
 static void view_clear_scope_box(volatile U *fb, U cw, U x0, U y0, U x1, U y1) {
@@ -533,66 +636,58 @@ static void view_draw_false_color(const struct lv_plane *pl,
     }
 }
 
+/* Called right after LiveView synchronous OSD commit 0x1032402E -> 0x1044C1DC on LCD & EVF. */
+void view_mask_overlay(struct view *v) {
+    if (!v) return;
+    U scr_now = BYTE(VIEW_SCR_ADDR);
+    if (scr_now > 1u) return;
+    U shift = scr_now * 4u;
+    U old_m = (v->mask_state >> shift) & 0xfu;
+    U new_m = (v->mask > 0u && v->mask <= 4u) ? v->mask : 0u;
+    if (new_m == 0u && old_m == 0u) return;
+    U scr = 0u, cw = 0u, ch = 0u;
+    volatile U *fb = view_get_canvas(v, &scr, &cw, &ch);
+    if (!fb) return;
+    view_apply_mask(v, fb, scr, cw, ch);
+    CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+}
+
 /* Called from Thumb hook at 0x10323556. Returns 1 if scope replaced stock draw, 0 to fall through. */
 U view_scope_render(struct view *v, U ctx) {
     if (!v) return 0u;
     v->render_calls++;
     if (!ctx || !RD(ctx + 0x28u)) { v->fail_stage = 1u; return 0u; }
-    if (v->scope == 0u && v->mask == 0u) { v->fail_stage = 2u; return 0u; }
-    /* The non-LCD layouts have different panel geometry. Let Nikon handle
-     * both the draw and the flush, including any transient screen ID. */
-    if (view_screen(v)!=0u) {
-        v->native_draws++;
-        v->fail_stage=7u;
-        return 0u;
-    }
-    U dimp=CALL1(VIEW_SCR_FN,0u);
-    if (!dimp) { v->fail_stage=3u; return 0u; }
-    U cw=HALF(dimp), ch=HALF(dimp+2u);
-    U handle=RD(VIEW_DISP_CTX+4u);
-    v->last_canvas=cw | (ch<<16);
-    if (!handle || cw!=720u || ch!=480u) {
-        v->native_draws++;
-        v->fail_stage=3u;
-        return 0u;
-    }
-    U fb_addr = CALL1(VIEW_FB_FN, handle);
-    v->last_fb = fb_addr;
-    if (!view_valid_va(fb_addr, cw * ch * 4u) || BYTE(VIEW_SCR_ADDR)!=0u ||
-        RD(VIEW_DISP_CTX+4u)!=handle) {
-        v->fail_stage = 4u;
-        return 0u;
-    }
-    volatile U *fb = (volatile U *)(uintptr_t)fb_addr;
-
-    if (v->mask > 0u && v->mask <= 4u) {
-        view_draw_mask(fb, cw, ch, v->mask);
-    }
+    if (v->scope == 0u && v->mask == 0u && v->mask_state == 0u) { v->fail_stage = 2u; return 0u; }
+    U scr = 0u, cw = 0u, ch = 0u;
+    volatile U *fb = view_get_canvas(v, &scr, &cw, &ch);
+    if (!fb) return 0u;
+    U flush_id = scr == 1u ? 1u : 0u;
+    view_apply_mask(v, fb, scr, cw, ch);
     if (v->scope == 0u) {
         v->fail_stage = 0u;
-        CALL1(VIEW_FLUSH_FN, 0u);
+        CALL1(VIEW_FLUSH_FN, flush_id);
         return 0u;
     }
     U entry = RD(HIST_DESC + 0x30u);
     if (!entry) {
         v->fail_stage = 5u;
-        if (v->mask) CALL1(VIEW_FLUSH_FN, 0u);
+        CALL1(VIEW_FLUSH_FN, flush_id);
         return 0u;
     }
-    U roff = entry + 0x0au;
+    U roff = entry + 0x0au + scr * 8u;
     U x0 = (U)HALF(roff);
     U y0 = (U)HALF(roff + 2u);
     U x1 = (U)HALF(roff + 4u);
     U y1 = (U)HALF(roff + 6u);
     if (x0 >= x1 || y0 >= y1 || x1 > cw || y1 > ch || (x1 - x0) < 64u || (y1 - y0) < 48u) {
         v->fail_stage = 5u;
-        if (v->mask) CALL1(VIEW_FLUSH_FN, 0u);
+        CALL1(VIEW_FLUSH_FN, flush_id);
         return 0u;
     }
     struct lv_plane pl;
-    if (!v->scratch || !view_find_plane(v, &pl)) {
+    if (!v->scratch || !view_find_plane(v, scr, &pl)) {
         v->fail_stage = 6u;
-        if (v->mask) CALL1(VIEW_FLUSH_FN, 0u);
+        CALL1(VIEW_FLUSH_FN, flush_id);
         return 0u;
     }
     v->fail_stage = 0u;
@@ -603,7 +698,7 @@ U view_scope_render(struct view *v, U ctx) {
     else if (v->scope == 3u) view_draw_parade(v, &pl, fb, cw, x0, y0, x1, y1);
     else if (v->scope == 4u) view_draw_false_color(&pl, fb, cw, x0, y0, x1, y1);
     view_border_box(fb, cw, x0, y0, x1, y1);
-    CALL1(VIEW_FLUSH_FN, 0u);
+    CALL1(VIEW_FLUSH_FN, flush_id);
     return 1u;
 }
 
@@ -614,6 +709,87 @@ struct crop_work {
     volatile U original[3], encoded[3];
 };
 _Static_assert(sizeof(struct crop_work)<=256,"crop workspace");
+
+/* Return cropped main-JPEG dimensions for Playback file index & MakerNote 0x0016. */
+U view_main_size(struct view *v, U stock_size) {
+    if (!v || !v->crop_buf) return stock_size;
+    v->idx_count++;
+    struct crop_work *work = (struct crop_work *)(uintptr_t)v->crop_buf;
+    U encoded = work->encoded[0];
+    if (encoded && work->original[0] == stock_size) return encoded;
+    return stock_size;
+}
+
+static U view_m15_mask_for_main(U mw, U mh, U allow_sq) {
+    if ((mw == 5568u && mh == 2048u) || (mw == 4176u && mh == 1536u) || (mw == 2784u && mh == 1024u)) return 1u;
+    if ((mw == 5568u && mh == 2368u) || (mw == 4176u && mh == 1776u) || (mw == 2784u && mh == 1184u)) return 2u;
+    if ((mw == 5568u && mh == 3120u) || (mw == 4176u && mh == 2336u) || (mw == 2784u && mh == 1552u)) return 3u;
+    if (allow_sq && ((mw == 3712u && mh == 3712u) || (mw == 2784u && mh == 2784u) || (mw == 1856u && mh == 1856u))) return 4u;
+    return 0u;
+}
+
+static U view_m15_preview_for_mask(U mask, U small) {
+    if (small) {
+        if (mask == 1u) return 640u | (224u << 16);
+        if (mask == 2u) return 640u | (272u << 16);
+        if (mask == 3u) return 640u | (352u << 16);
+        if (mask == 4u) return 416u | (416u << 16);
+    } else {
+        if (mask == 1u) return 1620u | (592u << 16);
+        if (mask == 2u) return 1620u | (688u << 16);
+        if (mask == 3u) return 1620u | (896u << 16);
+        if (mask == 4u) return 1072u | (1072u << 16);
+    }
+    return 0u;
+}
+
+/* Playback preview size lookup (0x1033FB00 standard & 0x1033FB80 extended). */
+U view_pb_preview(struct view *v, U pb_obj, U area, U small) {
+    if (!v || !pb_obj) return 0u;
+    if (BYTE(pb_obj + 4u) != 0u) return 0u; /* JPEG only; keep RAW/NEF stock */
+    U desc = RD(pb_obj + 12u);
+    if (!desc) return 0u;
+    U allow_sq = 0u;
+    if (area == 0u || area == 1u) allow_sq = 1u; /* 0x1033FB5C maps DX area 9 -> 1 */
+    else if (area != 0xffu) return 0u;           /* 0x1033FB80 passes 0xff: non-square only */
+    U mw = (U)HALF(desc + 0x398u);
+    U mh = (U)HALF(desc + 0x39au);
+    U mask = view_m15_mask_for_main(mw, mh, allow_sq);
+    if (!mask) return 0u;
+    v->pb_hits++;
+    return view_m15_preview_for_mask(mask, small);
+}
+
+/* Playback JPEG SOF0 validator (0x1033F85A): accept actual cropped MP[1]/MP[2]/main dims & sync desc. */
+U view_pb_sof_match(struct view *v, U desc, U aw, U ah) {
+    if (!v || !desc || !aw || !ah) return 0u;
+    U mw = (U)HALF(desc + 0x398u);
+    U mh = (U)HALF(desc + 0x39au);
+    U mask = view_m15_mask_for_main(mw, mh, 1u);
+    if (!mask) return 0u;
+    U act = aw | (ah << 16);
+    if (act != view_m15_preview_for_mask(mask, 1u) &&
+        act != view_m15_preview_for_mask(mask, 0u) &&
+        !(aw == mw && ah == mh)) {
+        return 0u;
+    }
+    WR16(desc + 0x39cu, aw);
+    WR16(desc + 0x39eu, ah);
+    v->pb_hits++;
+    return 1u;
+}
+
+/* Playback decoder buffer geometry (0x1034448C & 0x10344A48) for DX cropped JPEGs. */
+U view_pb_small_dim(struct view *v, U entry, U raw_area) {
+    if (!v || !entry) return 0u;
+    if (raw_area != 9u && raw_area != 0u) return 0u;
+    U mw = CALL1(0x10378678u, entry);
+    U mh = CALL1(0x10378682u, entry);
+    U mask = view_m15_mask_for_main(mw, mh, 1u);
+    if (!mask) return 0u;
+    v->pb_hits++;
+    return view_m15_preview_for_mask(mask, 1u);
+}
 
 U view_exif_size(struct view *v, U context, U job) {
     U id=BYTE(job+0x18u);
@@ -714,7 +890,7 @@ static void view_label(struct view *v,U mm10) {
     U entry=RD(FOCAL_DESC+0x30);
     if(entry!=0xc182bef8u) return;
     volatile uint8_t *show=(volatile uint8_t *)(uintptr_t)(entry+1);
-    if(BYTE(VIEW_SCR_ADDR)==0u && v->focal && mm10 && mm10<=30000 && RD(entry+0x24)) {
+    if(BYTE(VIEW_SCR_ADDR)<=1u && v->focal && mm10 && mm10<=30000 && RD(entry+0x24)) {
         if(!*show) {
             *show=1;
             v->owned=1;
@@ -725,19 +901,20 @@ static void view_label(struct view *v,U mm10) {
     }
 }
 
-/* The descriptor table is shared. Restore stock masks on a panel change,
- * and reapply the saved LCD preferences on return. */
+/* The descriptor table is shared. Restore stock masks on HDMI output,
+ * and reapply saved preferences on LCD (0) and EVF (1). */
 static U view_layout(struct view *v) {
     U screen=view_screen(v);
-    U pages=screen==0u ? v->pages : 4u;
+    U active=screen<=1u;
+    U pages=active ? v->pages : 4u;
     if (v->layout_screen!=screen+1u) {
-        U focal=screen==0u && v->focal==2u ? 0xfffu : 0x111u;
+        U focal=active && v->focal==2u ? 0xfffu : 0x111u;
         for(U i=4;i<=36;i+=4) {
             WR(HIST_DESC+i,pages*0x111u);
             WR(FOCAL_DESC+i,focal);
         }
         v->layout_screen=screen+1u;
-        if (screen && v->owned) view_label(v,0u);
+        if (!active && v->owned) view_label(v,0u);
     }
     return pages;
 }

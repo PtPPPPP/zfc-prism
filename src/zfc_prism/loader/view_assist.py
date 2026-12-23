@@ -6,6 +6,15 @@ from ..assembly import assemble, constant, invoke, jump
 SITES = {
     0x102D2AD8: "127e0830c968062a",      # EXIF PixelXDimension
     0x102D2AF6: "127e0830c968062a05d0",  # EXIF PixelYDimension
+    0x102B0850: "e8680068b0f90210b0f90460",  # playback file index main width/height
+    0x102B0454: "b6f900105046c8f010f9b6f902105046c8f010f9",  # normal still-photo File Index writer
+    0x102D3934: "03f0b9fa0321226901ebc000",  # MakerNote 0x0016 CropArea JPEG size
+    0x1033FB00: "30b5bab1052940f28022",      # Playback preview size lookup (standard)
+    0x1033FB80: "10b5dab1052940f28022",      # Playback preview size lookup (extended)
+    0x1033F85A: "696b049bb1f99c63b34204d1",  # Playback JPEG SOF0 validator
+    0x1034448C: "119834f01df9c11e40f2e010",  # Playback small-preview buffer geometry #1
+    0x10344A48: "069833f03ffe024640f2e010",  # Playback decoder buffer geometry #2
+    0x1032402E: "f74810b50178002061b1",      # LiveView OSD commit (LCD & EVF)
     0x10329B22: "00200190029003903b20",          # mm label updater
     0x101765D4: "04460bf0ff00ecf72afe",          # effective highlight pattern
     0x101766FE: "074611980024c0b2ecf794fd",      # highlight availability
@@ -46,6 +55,152 @@ def install_view(plan, state, funcs):
             {constant('r0',state)} {invoke(funcs['view_exif_size'])}
             {shift} strh r1,[r4]; mov r0,r4; pop {{r4,pc}};
         """)
+
+    # Sync Playback file index dimensions (drives Playback info "%dx%d" and thumbnail fit box).
+    hook(0x102B0850, "file_index", f"""
+        ldr r0,[r5,#0xc]; ldr r0,[r0];
+        ldrh r1,[r0,#2]; ldrh r6,[r0,#4];
+        orr.w r1,r1,r6,lsl #16;
+        push {{r0,r2,r3,r4,r12,lr}};
+        {constant('r0',state)} {invoke(funcs['view_main_size'])}
+        sxth r1,r0; asrs r6,r0,#16;
+        pop {{r0,r2,r3,r4,r12,lr}};
+        {resume(0x102B085C)}
+    """)
+
+    # Sync MakerNote 0x0016 CropArea (w, h) for JPEG entries (BYTE(r4) == 0).
+    hook(0x102D3934, "mn16", f"""
+        push {{r0-r3,r12,lr}};
+        ldrb r2,[r4]; cmp r2,#0; bne mn16_skip;
+        ldr r1,[r3];
+        {constant('r0',state)} {invoke(funcs['view_main_size'])}
+        ldr r3,[sp,#12]; str r0,[r3];
+    mn16_skip:
+        pop {{r0-r3,r12,lr}};
+        push {{r4,lr}};
+        {invoke(0x102D6EAA)}
+        pop {{r4,lr}};
+        movs r1,#3; ldr r2,[r4,#0x10];
+        add.w r0,r1,r0,lsl #3;
+        {resume(0x102D3940)}
+    """)
+
+    # Normal still-photo File Index writer (0x102B0454).
+    hook(0x102B0454, "still_index", f"""
+        ldrh r1,[r6]; ldrh r2,[r6,#2];
+        orr.w r1,r1,r2,lsl #16;
+        ldrb r2,[r4]; cmp r2,#0; bne si_stock;
+        push {{r0,r2,r3,r4,r12,lr}};
+        {constant('r0',state)} {invoke(funcs['view_main_size'])}
+        mov r1,r0;
+        pop {{r0,r2,r3,r4,r12,lr}};
+    si_stock:
+        push {{r1,r4,r12,lr}};
+        sxth r1,r1; mov r0,sl;
+        {invoke(0x1037867E)}
+        ldr r1,[sp]; asrs r1,r1,#16; mov r0,sl;
+        {invoke(0x10378688)}
+        pop {{r1,r4,r12,lr}};
+        {resume(0x102B0468)}
+    """)
+
+    # Playback preview size lookups (standard 0x1033FB00 & extended 0x1033FB80).
+    for site, name, callers, regs, zero, ext in (
+        (0x1033FB00, "pb_prev_std", (0x1033FEB9, 0x103464BF, 0x103464F7), "r4,r5,lr", 0x1033FB34, False),
+        (0x1033FB80, "pb_prev_ext", (0x1033FE3B, 0x10346415, 0x10346455), "r4,lr", 0x1033FBBC, True),
+    ):
+        chk = "".join(f"{constant('r5', c)} cmp lr,r5; beq ok;" for c in callers)
+        area_arg = "movs r2,#0xff;" if ext else "mov r2,r1;"
+        hook(site, name, f"""
+            push {{r0-r3,r5,lr}};
+            {chk} b stock;
+        ok:
+            mov r3,r2; {area_arg} mov r1,r4;
+            {constant('r0',state)} {invoke(funcs['view_pb_preview'])}
+            cmp r0,#0; beq stock;
+            ldr r1,[sp]; strh r0,[r1]; lsrs r0,r0,#16; strh r0,[r1,#2];
+            pop {{r0-r3,r5,pc}};
+        stock:
+            pop {{r0-r3,r5,lr}};
+            push {{{regs}}};
+            cmp r2,#0; beq is_zero;
+            cmp r1,#5; movw r2,#0x280;
+            {resume(site + 10)}
+        is_zero:
+            {resume(zero)}
+        """)
+
+    # Playback JPEG SOF0 validator (0x1033F85A).
+    hook(0x1033F85A, "pb_sof", f"""
+        ldr r1,[r5,#0x34]; ldr r3,[sp,#0x10];
+        ldrsh.w r6,[r1,#0x39c]; cmp r3,r6; bne try_m15;
+        ldrsh.w r3,[r1,#0x39e]; ldr r1,[sp,#0x14];
+        cmp r1,r3; beq accept;
+    try_m15:
+        ldr r1,[r5,#0x34]; ldr r2,[sp,#0x10]; ldr r3,[sp,#0x14];
+        push {{r0,r4,r12,lr}};
+        {constant('r0',state)} {invoke(funcs['view_pb_sof_match'])}
+        cmp r0,#0;
+        pop {{r0,r4,r12,lr}};
+        bne accept;
+        {resume(0x1033F870)}
+    accept:
+        {resume(0x1033F874)}
+    """)
+
+    # Playback small-preview buffer geometry #1 (0x1034448C).
+    hook(0x1034448C, "pb_buf1", f"""
+        ldr r1,[sp,#0x44];
+        push {{r1,r4,r12,lr}};
+        mov r0,r1; {invoke(0x103786CC)}
+        mov r4,r0; mov r2,r0; ldr r1,[sp];
+        {constant('r0',state)} {invoke(funcs['view_pb_small_dim'])}
+        cmp r0,#0; beq stock;
+        uxth r1,r0; lsrs r2,r0,#16;
+        adds r3,r1,#15; bic r3,r3,#15;
+        adds r0,r2,#7; bic r0,r0,#7;
+        add sp,#4; pop {{r4,r12,lr}};
+        strh.w r3,[sp,#0x0e]; strh.w r3,[sp,#0x10];
+        strh.w r3,[sp,#0x12]; strh.w r0,[sp,#0x14];
+        strh.w r1,[sp,#0x16]; strh.w r2,[sp,#0x18];
+        {resume(0x10344508)}
+    stock:
+        subs r1,r4,#3; movw r0,#0x1e0;
+        add sp,#4; pop {{r4,r12,lr}};
+        {resume(0x10344498)}
+    """)
+
+    # Playback decoder buffer geometry #2 (0x10344A48).
+    hook(0x10344A48, "pb_buf2", f"""
+        ldr r1,[sp,#0x18];
+        push {{r1,r4,r12,lr}};
+        mov r0,r1; {invoke(0x103786CC)}
+        mov r4,r0; mov r2,r0; ldr r1,[sp];
+        {constant('r0',state)} {invoke(funcs['view_pb_small_dim'])}
+        cmp r0,#0;
+        ite ne; movne r2,#0; moveq r2,r4;
+        movw r0,#0x1e0;
+        add sp,#4; pop {{r4,r12,lr}};
+        {resume(0x10344A54)}
+    """)
+
+    # Wrap LiveView synchronous OSD commit on LCD & EVF (replaces dead 0x1032A56C).
+    hook(0x1032402E, "osd_commit", f"""
+        push {{r4,lr}};
+        bl inner;
+        push {{r0,r1}};
+        {constant('r0',state)} {invoke(funcs['view_mask_overlay'])}
+        pop {{r0,r1}};
+        pop {{r4,pc}};
+    inner:
+        push {{r4,lr}};
+        {constant('r0',0xC1825B01)}
+        ldrb r1,[r0]; movs r0,#0;
+        cmp r1,#0; beq lcd_path;
+        {resume(0x10324038)}
+    lcd_path:
+        {resume(0x10324052)}
+    """)
 
     m9_info = plan.features.get("m9")
     if m9_info and "post_bind_ptr" in m9_info:

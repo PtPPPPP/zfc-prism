@@ -122,6 +122,9 @@ static U read_file(U fd,U data,U n,U expected) {
 #ifdef M9_ADAPTIVE
 #include "m9_adaptive.h"
 #endif
+#ifdef M16
+#include "photo_fx.h"
+#endif
 
 #ifdef M10
 void m9_init(struct m9_box *x,U lut_buf,U lut_path,U callback) {
@@ -455,8 +458,14 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 
     if(x->quarantined) {
         j->status=NO_COMPLETION; x->skipped_error++;
+#ifdef M16
+    } else if((!lut_buf || x->lut_status!=LUT_READY) &&
+              !fx_any_pixel_effect((const struct fx_state *)(uintptr_t)ml_of(x)->fx_ptr)) {
+        j->status=UNSEEN; x->skipped_no_lut++;
+#else
     } else if(!lut_buf || x->lut_status!=LUT_READY) {
         j->status=UNSEEN; x->skipped_no_lut++;
+#endif
     } else {
         struct fixed p8,p9;
         U cfg=BYTE(0xc265d2e4);
@@ -642,3 +651,30 @@ done:
     barrier(); x->locked=0;
     return er;
 }
+
+#ifdef M16
+void m16_set_fx(struct m9_box *x, U fx_ptr) {
+    ml_of(x)->fx_ptr = fx_ptr;
+}
+U m16_fx_soft_prepare(struct fx_state *fx, U src_y, U stride, U w, U h) {
+    return (U)fx_soft_prepare(fx, src_y, stride, w, h);
+}
+void m16_fx_soft_row(const struct fx_state *fx, U row_addr, U y, U w, U who) {
+    fx_soft_row(fx, row_addr, y, w, who);
+}
+void m16_fx_grain_row(const struct fx_state *fx, U row_addr, U y, U w, U seed, U is_preview) {
+    fx_grain_row(fx, row_addr, y, w, seed, (int)is_preview);
+}
+void m16_fx_lut_blend_row(U in_y, U in_uv, U out_y, U out_uv, U w, U strength_idx) {
+    fx_lut_blend_row(in_y, in_uv, out_y, out_uv, w, strength_idx);
+}
+U m16_fx_date_stamp(struct fx_state *fx, U y_base, U uv_base, U ys, U cs, U w, U h, U aspect_mask) {
+    return (U)fx_date_stamp_plane(fx, y_base, uv_base, ys, cs, w, h, aspect_mask);
+}
+void m16_fx_crd_hook(struct fx_state *fx, struct fx_crd_writer *w) {
+    fx_crd_hook(fx, w);
+}
+void m16_fx_latch_shot(struct fx_state *fx, U ctx) {
+    fx_latch_shot(fx, ctx);
+}
+#endif
