@@ -26,6 +26,13 @@ PROFILES = {
         "static_json": "outputs/phase4/m14/static.json",
         "qemu_json": "outputs/phase4/m14/shot.json",
     },
+    "fn-lut": {
+        "build": ["/usr/bin/python3", "tools/build_fn_lut.py"],
+        "pytest": ["tests/test_fn_recipe.py", "tests/test_batch1.py", "tests/test_m16.py", "tests/test_m15.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_fn_lut_qemu.py"],
+        "static_json": "outputs/phase4/fn-lut/static.json",
+        "qemu_json": "outputs/phase4/fn-lut/qemu.json",
+    },
     "batch1": {
         "build": ["/usr/bin/python3", "tools/build_batch1.py"],
         "pytest": ["tests/test_batch1.py", "tests/test_m16.py", "tests/test_m15.py"],
@@ -93,6 +100,8 @@ def main() -> int:
 
     prof = PROFILES[args.target]
     env = os.environ.copy()
+    if args.target == "fn-lut":
+        env["ZFC_BATCH_PROFILE"] = "fn-lut"
     env["PATH"] = f"{ROOT.parent / 'zfc-qemu/.local/photo-toolchain/usr/bin'}:{ROOT / '.venv/bin'}:{env.get('PATH', '')}"
     env["PYTHONPATH"] = f"{ROOT / 'src'}:{ROOT / 'tools'}:{ROOT / '.venv/lib/python3.12/site-packages'}:/usr/lib/python3/dist-packages"
 
@@ -111,6 +120,7 @@ def main() -> int:
     static_info = json.loads((ROOT / prof["static_json"]).read_text())
     out = {
         "target": args.target,
+        **({"backend_only": True} if static_info.get("backend_only") else {}),
         "passed": True,
         "bytes": static_info["bytes"],
         "sha256": static_info["sha256"],

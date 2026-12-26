@@ -115,6 +115,12 @@ def install_m13(
             np3_symbols=np3_symbols,
         )
 
+    recipe_boot = ""
+    if "fn_boot" in m11_symbols:
+        from .fn_recipe import install as bind_recipe
+        recipe_boot = bind_recipe(plan, arena=m11_arena, cpu=m11_cpu, symbols=m11_symbols,
+                                  m9=m9_m, fx=fx_info)
+
     # Single boot entry: 1) dynamically allocate m9_lut via POOL_ALLOC, 2) m11_init, 3) zfc_menu_init.
     boot_addr = plan.address
     boot_code = assemble(
@@ -156,6 +162,7 @@ def install_m13(
         {invoke(m11_funcs['m11_init'])}
         {invoke(fx_info['fx_boot']) if fx_info else ''}
         {invoke(menu_info['menu_boot'])}
+        {recipe_boot}
         pop {{r4-r6, pc}};
         """,
         boot_addr,

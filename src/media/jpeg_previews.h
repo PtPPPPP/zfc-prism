@@ -29,7 +29,11 @@ static U preview_render(struct m9_box *x,U table) {
 #ifdef M16
     struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
     int soft_ok=fx_soft_prepare(fx,x->src_y,pitch,p->d.width,p->d.height);
+#ifdef FN_RECIPE
+    int lut_ok=table!=0u;
+#else
     int lut_ok=(table!=0u && x->lut_status==LUT_READY);
+#endif
 #endif
     for(U y=0;y<p->d.height;y++) {
         if(!(y&63u) && expired(x,lb2_now(9))) break;
@@ -40,7 +44,7 @@ static U preview_render(struct m9_box *x,U table) {
         if(soft_ok && fx) fx_soft_row(fx,in,y,p->d.width,0u);
         if(lut_ok) {
             nv65_pairs(table,in,in+pitch,out,out+pitch,p->d.width/2);
-            if(fx && fx->lut_strength) fx_lut_blend_row(in,in+pitch,out,out+pitch,p->d.width,fx->lut_strength);
+            if(fx && FX_STRENGTH(p,fx)) fx_lut_blend_row(in,in+pitch,out,out+pitch,p->d.width,FX_STRENGTH(p,fx));
         } else {
             ml_row(out,in,pitch);
             ml_row(out+pitch,in+pitch,pitch);
@@ -93,6 +97,17 @@ static void preview_record(struct m9_box *x,U index,U status) {
     *word=(*word&~(15u<<shift))|(status<<shift);
 }
 
+#ifdef FN_RECIPE
+U fn_preview(struct m9_box *x,U bit,U retry) {
+    struct ml *p=ml_of(x);
+    if(!bit || (bit!=1 && bit!=2 && bit!=4) || x->quarantined ||
+       p->preview_epoch!=__atomic_load_n(&p->main_epoch,__ATOMIC_ACQUIRE) ||
+       (retry && p->preview_diag[bit>>1][0]!=PUBLISHED)) return 0;
+    U tag=p->shot_recipe,table=FN_TABLE(tag);
+    return table && FN_HASH(table)==p->preview_hash ? tag : 0;
+}
+#endif
+
 static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
     if(!enter(&x->writer)) return original(msg,0);
     struct ml *p=ml_of(x);
@@ -112,8 +127,13 @@ static U preview_call(struct m9_box *x,U msg,U d,U bit,U table) {
 #ifdef M16
         struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
         int fx_on=fx_any_pixel_effect(fx);
+#ifdef FN_RECIPE
+        table=FN_TABLE(fn_preview(x,bit,retry));
+        if(!table && (!fx_on || FN_TABLE(p->shot_recipe))) rc=LUT_CHANGED;
+#else
         if(!fx_on && (x->lut_status!=LUT_READY || x->lut_hash!=p->preview_hash)) rc=LUT_CHANGED;
         else if(fx_on && x->lut_status==LUT_READY && x->lut_hash!=p->preview_hash) rc=LUT_CHANGED;
+#endif
 #else
         if(x->lut_status!=LUT_READY || x->lut_hash!=p->preview_hash) rc=LUT_CHANGED;
 #endif

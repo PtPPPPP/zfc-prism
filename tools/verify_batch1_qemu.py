@@ -7,6 +7,11 @@ ui = fx.ui
 
 
 class Capture:
+    out = OUT
+
+    def check_restore(self, session, base, info):
+        pass
+
     def exercise(self, s, info, base, read, key, frame):
         state = base + info["capture"]["state"]
         assert read(state,7) == 0
@@ -57,7 +62,7 @@ class Capture:
         assert words[7]==h
         # The same virtual card must restore every choice on a fresh boot.
         import json
-        info = json.loads((OUT / "static.json").read_text())
+        info = json.loads((self.out / "static.json").read_text())
         s = ui.display_session.Session(
             fs.path.parent.name + "/restore", firmware_image=ui.RESIDENT,
             sd_image=fs.path, sd_snapshot=True, fresh=True, icount_shift=6,
@@ -71,6 +76,7 @@ class Capture:
             assert cell == 1
             state = base + info["capture"]["state"]
             assert s.remote.memory(state,7) == raw[4:11]
+            self.check_restore(s, base, info)
         finally:
             s.close()
         dev = (s.out / "devices.log").read_text(errors="replace")

@@ -14,7 +14,8 @@ from zfc_prism.platform.fonts import missing_hans_glyphs
 from zfc_prism.wlcp import LINK_BASE, unpack_wlcp, relocate
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "outputs/phase4/batch1"
+import os
+OUT = ROOT / "outputs/phase4" / os.environ.get("ZFC_BATCH_PROFILE", "batch1")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -23,7 +24,10 @@ def built_image():
         import sys
         sys.path.insert(0, str(ROOT / "tools"))
         try:
-            from build_batch1 import build
+            if OUT.name == "fn-lut":
+                from build_fn_lut import build
+            else:
+                from build_batch1 import build
             build()
         finally:
             sys.path.pop(0)
@@ -48,11 +52,11 @@ def firmware():
 
 
 class Camera:
-    def __init__(self, fw):
+    def __init__(self, fw, out=OUT):
         self.uc = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         self.mem, self.write = u.mem_read, u.mem_write
-        self.info = json.loads((OUT/"static.json").read_text())
-        patch = unpack_wlcp((OUT/"WL.PAT").read_bytes())
+        self.info = json.loads((out/"static.json").read_text())
+        patch = unpack_wlcp((out/"WL.PAT").read_bytes())
         for base, length in ((BASE,0x100000), (RAM,0x20000), (0x10020000,0x740000),
                              (0x116DB000,0x1000), (0xC1800000,0x30000),
                              (0xC1D41000,0x2000), (0xC29B7000,0x1000), (0x20140000,0x8000)):
@@ -77,7 +81,7 @@ class Camera:
     def reg(self, n):
         return self.uc.reg_read(UC_ARM_REG_R0+n)
 
-    def run(self, site, regs=None, stop=STOP, frame=0):
+    def run(self, site, regs=None, stop=STOP, frame=0, count=10000):
         u = self.uc
         values = {i:0x12340000+i for i in range(13)}
         values.update(regs or {})
@@ -85,7 +89,7 @@ class Camera:
             u.reg_write(UC_ARM_REG_R0+i,v)
         u.reg_write(UC_ARM_REG_SP, SP)
         u.reg_write(UC_ARM_REG_LR, STOP|1)
-        u.emu_start(site|1,stop,count=10000)
+        u.emu_start(site|1,stop,count=count)
         assert u.reg_read(UC_ARM_REG_PC)==stop
         assert u.reg_read(UC_ARM_REG_SP)==SP-frame
         if not frame:

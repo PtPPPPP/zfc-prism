@@ -112,7 +112,10 @@ def main(out=OUT, *, capture=None):
     disk = work / "boot.img"
     ui._create_mbr_fat32_image(disk, "ZFC", "WL.PAT", blob)
     fs = ui.Fat32Disk(disk)
-    fs.mkdir_and_write("ZFC", "LUTCFG.BIN", ui.pack_lut_cfg(0, 0))
+    if hasattr(capture, "prepare"):
+        capture.prepare(fs)
+    else:
+        fs.mkdir_and_write("ZFC", "LUTCFG.BIN", ui.pack_lut_cfg(0, 0))
     np3_blob = pack_direct_isp_yf4(
         "FilmNP3",
         cmat_q10=(1152, 0, 0, 0, 1024, 0, 0, 0, 896),
@@ -179,6 +182,8 @@ def main(out=OUT, *, capture=None):
         key(ui.KEY_RIGHT)
         p_lut = frame("lut")
         _check_no_missing_glyphs_strict(p_lut)
+        if hasattr(capture, "check_recipe"):
+            capture.check_recipe(s, base, info, read, key)
         # Row 1 on Photo LUT: Strength -> 75% (1)
         key(ui.KEY_DOWN)
         key(ui.KEY_RIGHT)
@@ -290,7 +295,7 @@ def main(out=OUT, *, capture=None):
             {"name": "capture_menu_and_movie_records", "passed": True},
             {"name": "capture_cold_restore", "passed": summary["cold_restore"]},
         ])
-    (out / "qemu.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (out / getattr(capture, "report", "qemu.json")).write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 
 

@@ -126,16 +126,14 @@ static U read_file(U fd,U data,U n,U expected) {
 #include "photo_fx.h"
 #endif
 
-#ifdef M10
-void m9_init(struct m9_box *x,U lut_buf,U lut_path,U callback) {
-    *(U *)(x+1)=callback;
-#else
-void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
+#ifndef FN_RECIPE
+static inline
 #endif
-    x->lut_hash=0;
-    if(!lut_buf || !lut_path) { x->lut_status=LUT_MISSING; return; }
+U fn_load_table(U lut_buf,U lut_path,U *hash) {
+    *hash=0;
+    if(!lut_buf || !lut_path) return LUT_MISSING;
     U obj[16],fd=open_file(lut_path,0,obj);
-    if(fd==UNKNOWN) { x->lut_status=LUT_MISSING; return; }
+    if(fd==UNKNOWN) return LUT_MISSING;
     ((void(*)(U,U))0x1002c20c)(lut_buf,LUT65_BYTES+512);
     U cur=lut_buf,rem=LUT65_BYTES+1,status=LUT_READY;
     while(rem) {
@@ -155,11 +153,26 @@ void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
         ((void(*)(U,U))0x1002c20c)(lut_buf,LUT65_BYTES+512);
         dsb();
 #ifdef M9_ADAPTIVE
-        if(!nv65_header(lut_buf)) { x->lut_status=LUT_BAD_HEADER; return; }
+        if(!nv65_header(lut_buf)) return LUT_BAD_HEADER;
 #endif
-        x->lut_hash=checksum((const U *)(uintptr_t)lut_buf,LUT65_BYTES/4);
+#ifdef FN_RECIPE
+        /* Packed NV65 nodes contain three 8-bit samples, no reserved bits. */
+        const U *node=(const U *)(uintptr_t)(lut_buf+512);
+        for(U i=0;i<65u*65u*65u;i++)
+            if(node[i] & ~(255u | (255u<<11) | (255u<<22))) return LUT_BAD_HEADER;
+#endif
+        *hash=checksum((const U *)(uintptr_t)lut_buf,LUT65_BYTES/4);
     }
-    x->lut_status=status;
+    return status;
+}
+
+#ifdef M10
+void m9_init(struct m9_box *x,U lut_buf,U lut_path,U callback) {
+    *(U *)(x+1)=callback;
+#else
+void m9_init(struct m9_box *x,U lut_buf,U lut_path) {
+#endif
+    x->lut_status=fn_load_table(lut_buf,lut_path,&x->lut_hash);
 }
 
 static U take(struct m9_box *x) {
@@ -385,7 +398,12 @@ static void record_shot(struct m9_box *x) {
     struct m9_shot *sh=x->shots+slot;
 #ifdef M10
     for(U k=0;k<12;k++) ((U *)&ml_of(x)->log[slot])[k]=((U *)&ml_of(x)->d)[k];
+#ifdef FN_RECIPE
+    U table=FN_TABLE(ml_of(x)->shot_recipe);
+    ml_of(x)->shot_hash[slot]=table ? FN_HASH(table) : 0;
+#else
     ml_of(x)->shot_hash[slot]=x->lut_hash;
+#endif
 #endif
     sh->seq=x->cur_seq;
     sh->src_y=x->src_y;
@@ -442,7 +460,13 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     U paired=0;
 #ifdef M10
     T q_at=0;
-    if(ml_dequeue(x,msg,&q_at) && a>=q_at && a-q_at<8000000u) {
+#ifdef FN_RECIPE
+    lut_buf=FN_TABLE(fn_take(x,msg,&q_at));
+    if(q_at!=(T)-1
+#else
+    if(ml_dequeue(x,msg,&q_at)
+#endif
+       && a>=q_at && a-q_at<8000000u) {
         j->age=(U)(a-q_at);
         x->start=a;
         paired=1;
@@ -459,7 +483,11 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     if(x->quarantined) {
         j->status=NO_COMPLETION; x->skipped_error++;
 #ifdef M16
+#ifdef FN_RECIPE
+    } else if(!lut_buf &&
+#else
     } else if((!lut_buf || x->lut_status!=LUT_READY) &&
+#endif
               !fx_any_pixel_effect((const struct fx_state *)(uintptr_t)ml_of(x)->fx_ptr)) {
         j->status=UNSEEN; x->skipped_no_lut++;
 #else
@@ -534,7 +562,11 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     record_shot(x);
 #ifdef M10
     ml->preview_mask=j->status==PUBLISHED && !x->quarantined ? 7u : 0u;
+#ifdef FN_RECIPE
+    ml->preview_hash=lut_buf ? FN_HASH(lut_buf) : 0;
+#else
     ml->preview_hash=x->lut_hash;
+#endif
     ml->preview_start=c;
     ml->preview_epoch=epoch;
     for(U i=0;i<3;i++) preview_record(x,i,UNSEEN);

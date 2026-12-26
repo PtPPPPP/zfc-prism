@@ -21,6 +21,9 @@ struct ml {
     U q_wr,q_msg[4];
     T q_at[4];
     _Alignas(64) U gate,next,stop;
+#ifdef FN_RECIPE
+    U live_recipe, enqueue_busy, queued_recipe[4], shot_recipe;
+#endif
     /* The immutable job parameters can share one line with the lease. */
     _Alignas(64) U table;
     U stride,lease;
@@ -39,6 +42,9 @@ struct ml {
 };
 _Static_assert(sizeof(struct ml)<=1536,"private area");
 static struct ml *ml_of(struct m9_box *x) { return (struct ml *)(x+1); }
+#ifdef FN_RECIPE
+#include "fn_shot.h"
+#endif
 static U preview_bit(U w,U h) {
     if(w==1620 && h==1080) return 1;
     if(w==640 && h==424) return 2;
@@ -57,9 +63,19 @@ static void ml_enqueue(struct m9_box *x,U msg) {
         __atomic_store_n(&p->pv_msg[index],msg,__ATOMIC_RELEASE);
         return;
     }
+#ifdef FN_RECIPE
+    __atomic_add_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
+    U s=__atomic_fetch_add(&p->q_wr,1,__ATOMIC_RELAXED)&3u;
+    __atomic_store_n(&p->q_msg[s],0,__ATOMIC_RELEASE);
+    p->queued_recipe[s]=__atomic_load_n(&p->live_recipe,__ATOMIC_SEQ_CST);
+#else
     U s=p->q_wr++&3u;
+#endif
     p->q_at[s]=lb2_now(5);
     __atomic_store_n(&p->q_msg[s],msg,__ATOMIC_RELEASE);
+#ifdef FN_RECIPE
+    __atomic_sub_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
+#endif
 }
 static int ml_dequeue(struct m9_box *x,U msg,T *at) {
     if(RD(msg+12)!=0x1021640b || RD(msg+16)!=OP) return 0;
@@ -67,12 +83,23 @@ static int ml_dequeue(struct m9_box *x,U msg,T *at) {
     for(U i=0;i<4;i++) {
         if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg) {
             *at=p->q_at[i];
+#ifdef FN_RECIPE
+            p->shot_recipe=p->queued_recipe[i];
+#endif
             __atomic_store_n(&p->q_msg[i],0,__ATOMIC_RELEASE);
             return 1;
         }
     }
     return 0;
 }
+
+#ifdef FN_RECIPE
+U fn_take(struct m9_box *x,U msg,T *at) {
+    struct ml *p=ml_of(x);
+    if(!ml_dequeue(x,msg,at)) { p->shot_recipe=0; *at=(T)-1; }
+    return p->shot_recipe;
+}
+#endif
 
 static int has_spare(struct m9_box *x) { return ml_of(x)->lease!=0; }
 static U p16_ok(void) {
@@ -159,7 +186,7 @@ static void run_rows(struct m9_box *x,U who) {
             if(p->table) {
                 if(d->palette) nv65_cached_pairs(p->table,in,in+width,out,out+width,width/2);
                 else nv65_pairs(p->table,in,in+width,out,out+width,width/2);
-                if(fx && fx->lut_strength) fx_lut_blend_row(in,in+width,out,out+width,width,fx->lut_strength);
+                if(fx && FX_STRENGTH(p,fx)) fx_lut_blend_row(in,in+width,out,out+width,width,FX_STRENGTH(p,fx));
             } else {
                 ml_row(out,in,width);
                 ml_row(out+width,in+width,width);
@@ -217,7 +244,11 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
 #ifdef M16
     struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
     int soft_ok=fx_soft_prepare(fx,src_y,p->stride,d->width,d->height);
+#ifdef FN_RECIPE
+    int lut_ok=table!=0u;
+#else
     int lut_ok=(table!=0u && x->lut_status==LUT_READY);
+#endif
     d->palette=lut_ok ? m9_prepare_rows(x,src_uv,table,d->width) : 0u;
 #else
     d->palette=m9_prepare_rows(x,src_uv,table,d->width);

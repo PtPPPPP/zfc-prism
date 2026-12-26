@@ -100,6 +100,21 @@ typedef uint32_t U;
 #include "capture_options.h"
 #endif
 #include "photo_fx.h"
+#ifdef FN_RECIPE
+#include "fn_recipe_abi.h"
+#define RECIPE(m) ((struct recipe *)(uintptr_t)RD((m)->m11_box+144))
+static void recipe_action(struct recipe *r,U kind,U value) {
+    ((U(*)(struct recipe *,U,U))(uintptr_t)(r->menu|1u))(r,kind,value);
+}
+static int fx_begin(struct recipe *r) {
+    U empty=0;
+    if(!__atomic_compare_exchange_n(&r->gate,&empty,1,1,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return 0;
+    int ok=r->status!=1 && !r->writing;
+    if(ok) r->writing=1;
+    __atomic_store_n(&r->gate,0,__ATOMIC_RELEASE);
+    return ok;
+}
+#endif
 #define FX_PAGE        964u
 #define NP3_PAGE       965u
 #define FX_TITLE       271u
@@ -329,7 +344,11 @@ static U put_slot_label(struct zfc_menu_box *m, U slot, U text_slot, int zh) {
     typedef U (*get_name_fn)(U, U, char *, U);
     U wide = ((get_name_fn)(uintptr_t)(m->fn_get_slot_name | 1u))(m->m11_box, slot, m->text_buf, (U)zh);
     if (wide) put_u16_p(text_slot, PTR(m->text_buf));
+#ifdef FN_RECIPE
+    else put_ascii_auto(text_slot, m->text_buf, zh);
+#else
     else put_ascii_p(text_slot, PTR(m->text_buf));
+#endif
     return wide;
 }
 
@@ -459,6 +478,15 @@ static void fx_cfg_load(struct fx_state *fx) {
     }
     fx->saved = 1u;
 }
+#ifdef FN_RECIPE
+void fn_fx_load(struct recipe *r) {
+    fx_cfg_load(r->fx);
+    if(r->undo) {
+        for(U i=2;i<=10;i++) *(U *)(uintptr_t)(PTR(r->fx)+4*i)=r->previous[i+2];
+    }
+}
+#endif
+
 static void fx_cfg_save(struct fx_state *fx) {
     if (!fx || !fx->cfg_path) return;
     U buf = (PTR(fx->cfg_wire) + 63u) & ~63u;
@@ -629,8 +657,19 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
 #ifdef M16
         struct fx_state *fxl = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
         put_pair(m, m->label_slots[1], S_FX_STR, zh);
-        fx_fmt_strength(m->text_buf, fxl ? fxl->lut_strength : 0u);
-        put_ascii_auto(m->value_slots[1], m->text_buf, zh);
+#ifdef FN_RECIPE
+        U status=RECIPE(m)->status;
+        if(status) {
+            put_pair(m,m->value_slots[0],status==3?S_UNSAVED:status==1?S_BUSY:S_FAIL,zh);
+            if(!zh) m->val_wide_mask &= (uint8_t)~1u;
+        }
+        if(!active) put_ascii_auto(m->value_slots[1],(const char *)(uintptr_t)str_ptr(m,S_DASH),zh);
+        else
+#endif
+        {
+            fx_fmt_strength(m->text_buf, fxl ? fxl->lut_strength : 0u);
+            put_ascii_auto(m->value_slots[1], m->text_buf, zh);
+        }
         put_pair(m, m->label_slots[2], S_LV, zh);
         put_pair(m, m->value_slots[2], lv_en ? S_ON : S_OFF, zh);
         put_pair(m, m->label_slots[3], S_FX_NP3, zh);
@@ -745,7 +784,11 @@ void zfc_menu_init(struct zfc_menu_box *m) {
     capture_load(&m->cap);
 #endif
     struct fx_state *fxi = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+#ifdef FN_RECIPE
+    fn_fx_load(RECIPE(m));
+#else
     fx_cfg_load(fxi);
+#endif
     U ncnt = 0u;
     m->np3_picker_slots[ncnt++] = 0u;
     if (m->np3_box_ptr && m->fn_np3_scan) {
@@ -958,7 +1001,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     if (!m || !m->ready) return;
     U page_idx = (U)HALF(page_obj + 2u);
     U row = (U)HALF(page_obj + 22u) + (U)HALF(page_obj + 24u);
+#ifndef FN_RECIPE
     typedef U (*sel_fn)(U, U);
+#endif
     typedef U (*tgl_fn)(U);
     typedef U (*exp_fn)(U);
 
@@ -1015,11 +1060,22 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 #ifdef M16
     } else if(page_idx==FX_PAGE && row<7) {
         struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+#ifdef FN_RECIPE
+        if (fxa && fx_begin(RECIPE(m))) {
+#else
         if (fxa) {
+#endif
+#ifdef FN_RECIPE
+            if (row == 0u) fxa->soft_style = fxa->soft_style >= 2 ? 0 : fxa->soft_style+1;
+            else if (row == 1u) fxa->soft_level = fxa->soft_level >= 2 ? 0 : fxa->soft_level+1;
+            else if (row == 2u) fxa->grain_style = fxa->grain_style >= 2 ? 0 : fxa->grain_style+1;
+            else if (row == 3u) fxa->grain_strength = fxa->grain_strength >= 6 ? 1 : fxa->grain_strength+1;
+#else
             if (row == 0u) fxa->soft_style = (fxa->soft_style + 1u) % 3u;
             else if (row == 1u) fxa->soft_level = (fxa->soft_level + 1u) % 3u;
             else if (row == 2u) fxa->grain_style = (fxa->grain_style + 1u) % 3u;
             else if (row == 3u) fxa->grain_strength = (fxa->grain_strength % 6u) + 1u;
+#endif
             else if (row == 4u) fxa->grain_nef = fxa->grain_nef ? 0u : 1u;
 #ifdef CAPTURE_OPTIONS
             /* Keep GCC from lowering the enlarged function to __aeabi_uidivmod. */
@@ -1029,17 +1085,24 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 #endif
             else if (row == 6u) fxa->stamp_style = (fxa->stamp_style + 1u) & 7u;
             fx_cfg_save(fxa);
+#ifdef FN_RECIPE
+            __atomic_store_n(&RECIPE(m)->writing,0,__ATOMIC_RELEASE);
+#endif
         }
         open_ext_page(m,FX_PAGE,m->fx_page,FX_ID_BASE+row);
     } else if(page_idx==NP3_PAGE) {
         if (row < m->np3_picker_count && m->np3_box_ptr && m->fn_np3_select) {
             U slot = m->np3_picker_slots[row];
+#ifdef FN_RECIPE
+            recipe_action(RECIPE(m),CHANGE_PC,slot);
+#else
             U ok = ((U(*)(U,U,U,U))(uintptr_t)(m->fn_np3_select | 1u))(m->np3_box_ptr, slot, m->m11_box, m->fn_select_slot);
             struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
             if (ok && fxa) {
                 fxa->np3_slot = slot;
                 fx_cfg_save(fxa);
             }
+#endif
         }
         return_to_parent(m, m->np3_page);
 #endif
@@ -1059,8 +1122,12 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             reset_page_top(m->picker_page);
             open_ext_page(m, PRESET_PAGE, m->picker_page, focus_id);
         } else if (row == 1u) {
+#ifdef FN_RECIPE
+            recipe_action(RECIPE(m),CHANGE_STRENGTH,0);
+#else
             struct fx_state *fxa = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
             if (fxa) { fxa->lut_strength = (fxa->lut_strength + 1u) & 3u; fx_cfg_save(fxa); }
+#endif
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_STRENGTH_ID);
         } else if (row == 2u) {
             ((tgl_fn)(uintptr_t)(m->fn_toggle_lv | 1u))(m->m11_box);
@@ -1106,6 +1173,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     } else if (page_idx == PRESET_PAGE) {
         if (row < m->picker_count) {
             U slot = m->picker_slots[row];
+#ifdef FN_RECIPE
+            recipe_action(RECIPE(m),CHANGE_SLOT,slot);
+#else
 #ifdef M16
             if (slot > 0u && m->np3_box_ptr && m->fn_np3_select) {
                 ((U(*)(U,U,U,U))(uintptr_t)(m->fn_np3_select | 1u))(m->np3_box_ptr, 0u, 0u, 0u);
@@ -1114,6 +1184,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             }
 #endif
             ((sel_fn)(uintptr_t)(m->fn_select_slot | 1u))(m->m11_box, slot);
+#endif
             m->last_er = RD(m->m11_box + M11_OFF_LAST_ER);
         }
         return_to_parent(m, m->picker_page);

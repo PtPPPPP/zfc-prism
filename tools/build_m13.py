@@ -26,7 +26,7 @@ FIRMWARE = ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi"
 RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
 
 
-def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False):
+def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False):
     out.mkdir(exist_ok=True, parents=True)
     stock = FIRMWARE.read_bytes()
     assert sha256(stock).hexdigest() == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
@@ -41,6 +41,11 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False):
             "m16_fx_grain_row", "m16_fx_lut_blend_row", "m16_fx_date_stamp",
             "m16_fx_crd_hook", "m16_fx_latch_shot",
         )
+    from zfc_prism.loader.fn_recipe import SELECTOR, PHOTO
+    extra = ("FN_RECIPE",) if recipe else ()
+    if recipe:
+        assert capture and fx and sound and view
+        m9_syms += PHOTO
     m9_kernel, m9_symbols = compile_thumb_kernel(
         media_dir,
         M9_SOURCES,
@@ -49,7 +54,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False):
         adaptive=True,
         ml=True,
         no_jump_tables=fx,
-        defines=("M16",) if fx else (),
+        defines=("M16",) + extra if fx else (),
     )
     np3_kernel, np3_symbols = (None, None)
     if fx:
@@ -74,13 +79,15 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False):
             "m11_toggle_lv",
             "m11_export_logs",
             "m11_get_slot_name",
-        ),
+        ) + (SELECTOR if recipe else ()),
+        defines=extra, no_jump_tables=recipe,
     )
     menu_kernel, menu_symbols = compile_thumb_kernel(
         media_dir,
         ("zfc_menu16.c" if fx else "zfc_menu15.c" if view else "zfc_menu14.c", "dma640_clean.S") if sound else MENU_SOURCES,
         "zfc_menu_init",
         (
+            *(("fn_fx_load",) if recipe else ()),
             *(("capture_tick", "capture_gamma", "capture_decode") if capture else ()),
             "zfc_menu_init",
             "zfc_menu_get_page",
@@ -97,7 +104,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False):
             *(("view_focal", "view_hist_allowed", "view_init", "view_action", "view_scope_render", "view_crop_jpeg", "view_exif_size", "view_main_size", "view_mask_overlay", "view_pb_preview", "view_pb_sof_match", "view_pb_small_dim") if view else ()),
         ),
         no_jump_tables=True,
-        defines=("CAPTURE_OPTIONS",) if capture else (),
+        defines=("CAPTURE_OPTIONS",) + extra if capture else (),
     )
 
     def feature(plan):
@@ -187,8 +194,18 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False):
             assert len(patch.edits) == len(expected)
         assert {e.address for e in patch.edits} == expected
         info["sound"] = {k: v-LINK_BASE for k, v in plan.features["sound"].items()}
+    if recipe:
+        edits = sorted(patch.edits, key=lambda e: e.address)
+        assert len(edits) == 52
+        for a, b in zip(edits, edits[1:]):
+            assert a.address + len(a.replacement) <= b.address
+        info["fn_recipe"] = {k: v - LINK_BASE for k, v in plan.features["fn_recipe"].items()}
+        info["fn_recipe"]["m11_init"] = m13_m["m11_funcs"]["m11_init"] - LINK_BASE
+        info["fn_recipe"]["fn_fx_load"] = m13_m["menu"]["funcs"]["fn_fx_load"] - LINK_BASE
+        info["fn_recipe"]["lv_init"] = m13_m["lv_lut"]["lv_init"] - LINK_BASE
+        info["backend_only"] = True
     (out / "static.json").write_text(json.dumps(info, indent=2) + "\n")
-    (out / ("Batch1.wlcp" if capture else "M16.wlcp" if fx else "M15.wlcp" if view else "M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
+    (out / ("FnLutBackend.wlcp" if recipe else "Batch1.wlcp" if capture else "M16.wlcp" if fx else "M15.wlcp" if view else "M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
     (out / "WL.PAT").write_bytes(blob)
     return blob, plan, feature
 

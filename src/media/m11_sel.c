@@ -256,6 +256,9 @@ struct m11_box {
     U m9_lut;
     U m9_arena_ptr;
     U lv_arena_ptr;
+#ifdef FN_RECIPE
+    struct recipe *recipe;
+#endif
     _Alignas(64) char names[MAX_SLOTS][32];
     _Alignas(64) U cfg_wire[16];
     _Alignas(64) U cfg_readback[16];
@@ -510,6 +513,11 @@ static void refresh_widget(struct m11_box *s) {
     FN3(UI_FLUSH_FN)(0u, 3u, 7u);
 }
 
+#ifdef FN_RECIPE
+U m11_get_slot_name(const struct m11_box *,U,char *,U);
+#include "fn_recipe.h"
+#endif
+
 void m11_init(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
     s->slot_mask = 0;
     s->active_slot = 0;
@@ -577,7 +585,11 @@ void m11_init(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
         const U *w = s->cfg_readback;
         if (w[0] == LUTCFG_MAGIC && w[1] == 1u && w[15] == checksum(w, 15u) &&
             w[2] <= MAX_SLOTS && w[3] <= 1u &&
+#ifdef FN_RECIPE
+            1) {
+#else
             (w[2] == 0 || (s->slot_mask & (1u << w[2])))) {
+#endif
             s->active_slot = w[2];
             s->lv_enable = w[3];
             cfg_ok = 1u;
@@ -588,7 +600,17 @@ void m11_init(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena) {
         s->lv_enable = 1u;
     }
 
+#ifdef FN_RECIPE
+    fn_restore(s);
+#endif
     apply_slot(s, m9_arena, m9_lut, lv_arena);
+#ifdef FN_RECIPE
+    if(s->active_slot && (!m9_lut || RD(m9_arena+M9_OFF_LUTSTATUS)!=1)) {
+        s->active_slot=0; s->recipe->status=2;
+        FN2(s->fn_lv_init)(lv_arena,0);
+        format_display(s,lv_arena);
+    }
+#endif
     U er = compute_er(s, m9_arena, lv_arena, 0, 0, 0);
     s->last_er = er;
     WR(ER_SLOT_ADDR, er);
@@ -704,6 +726,9 @@ U m11_on_key(struct m11_box *s, U m9_arena, U m9_lut, U lv_arena, U key_code) {
 
 /* M13 Menu Framework entry points (reusing M11 state, config & LUT loading). */
 U m11_select_slot(struct m11_box *s, U slot) {
+#ifdef FN_RECIPE
+    return fn_menu(s->recipe,CHANGE_SLOT,slot);
+#else
     if (slot > MAX_SLOTS) return 0u;
     if (slot != 0u && !(s->slot_mask & (1u << slot))) return 0u;
     if (!try_enter(&s->locked)) return 0u;
@@ -722,9 +747,13 @@ U m11_select_slot(struct m11_box *s, U slot) {
     barrier();
     s->locked = 0;
     return 1u;
+#endif
 }
 
 U m11_toggle_lv(struct m11_box *s) {
+#ifdef FN_RECIPE
+    return fn_menu(s->recipe,CHANGE_LV,0);
+#else
     if (!try_enter(&s->locked)) return 0u;
     U b_slot = s->active_slot, b_lv = s->lv_enable;
     s->lv_enable ^= 1u;
@@ -741,6 +770,7 @@ U m11_toggle_lv(struct m11_box *s) {
     barrier();
     s->locked = 0;
     return 1u;
+#endif
 }
 
 U m11_export_logs(struct m11_box *s) {

@@ -78,6 +78,12 @@
 #define FX_DS_TABLE_RAMPS     (FX_DS_TABLE_LIGHT + 256u)
 #define FX_DS_RAMP_BYTES      (3u * 256u + 4u)
 
+#ifdef FN_RECIPE
+#define FX_STRENGTH(job,fx) ((job)->shot_recipe & 3u)
+#else
+#define FX_STRENGTH(job,fx) ((fx)->lut_strength)
+#endif
+
 struct fx_state {
     U magic;           /* 0: 'FXC1' */
     U saved;           /* 4: 1 if last save succeeded */
