@@ -11,7 +11,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
 from unicorn import arm_const as a
 
 from build_m17 import FIRMWARE, OUT
-from m17_sim import EPOCH, MEDIA, POOL, SLOT, TABLE, UNIT, request, words
+from m17_sim import CAP, CALLBACK46, EPOCH, MEDIA, POOL, SLOT, TABLE, UNIT, request, words
 from zfc_prism.loader.precapture import ENTER, INPUT, KEYS, LEAVE, OSD, SAVE
 from zfc_prism.wlcp import LINK_BASE, relocate, unpack_wlcp
 
@@ -46,6 +46,7 @@ class Machine:
                          0x10323dd4: 0, 0x1032a6e8: 0, 0x1044c1dc: 0}
         self.calls, self.files, self.chunks, self.meta = [], {}, [], []
         self.short = False
+        self.ms = 500
         for addr in self.services:
             u.hook_add(UC_HOOK_CODE, self.service, begin=addr, end=addr)
         self.put(SLOT-12, NOTIFY|1)
@@ -61,7 +62,13 @@ class Machine:
         x,y,n,out = (u.reg_read(a.UC_ARM_REG_R0+i) for i in range(4))
         assert u.reg_read(a.UC_ARM_REG_SP)%8 == 0, hex(addr)
         if addr == 0x101d6708:
-            self.put(x, 500000, 0)
+            self.put(x, self.ms*1000, 0)
+        elif addr == 0x1019816a:
+            u.mem_write(y,bytes(n))
+        elif addr == 0x1020a766:
+            assert bytes(u.mem_read(x,20)) == words(0,0,1,0,56)
+        elif addr == 0x101875d2:
+            self.services[addr] = ATTRS.get(x,0)
         elif addr == 0x10459e20:
             self.files[x] = self.buf = bytearray()
         elif addr in (0x102b07f4, 0x102b4d24):
@@ -254,6 +261,21 @@ def test_stock(m,kind):
     assert m.get(m.q+8)==int(kind=="measure")
 
 
+def test_lost_lease_falls_through_before_eviction(m):
+    m.begin()
+    for i in range(1, 5):
+        m.frame(i)
+        if i < 4:
+            m.save(R+i*0x200000, True)
+    lease = m.get(m.q+224)
+    m.put(lease, 0)
+    m.save(R+4*0x200000, False)  # actually resume at the native SAVE BL
+    assert m.get(m.q+132) == 4 and m.get(m.q+188) == 4
+    assert m.get(m.q+168) == 3 and m.get(m.q+172) == 0
+    assert m.get(m.q+304+32) == 1  # previous owner still recorded
+    assert m.run("step", EPOCH, 500, MEDIA) == 4 and m.free() == 68
+
+
 def test_icon_bar_clear(m):
     fb = 0xc3800000
     dim = R
@@ -276,13 +298,12 @@ def test_icon_bar_clear(m):
     assert px(0, 0) == 0xffe0e0e0 and px(15, 5) == 0xffe0e0e0
     # Switch to Pre 3 (3 bars: x=3..11; x=12..17 must clear to 0)
     m.put(m.q, 2)
-    m.put(m.q + 24, 3)
+    # A completed five-slot batch leaves its limit at 5. Only mode changes.
     m.run("icon")
     assert px(0, 0) == 0xffe0e0e0 and px(10, 5) == 0xffe0e0e0
     assert all(px(x, 5) == 0 for x in range(12, 18))
     # Switch to Off (border and remaining bars clear to 0)
     m.put(m.q, 0)
-    m.put(m.q + 24, 0)
     m.run("icon")
     assert all(px(x, y) == 0 for y in range(12) for x in range(20))
 
@@ -295,3 +316,83 @@ def test_sw_listener_osd(m):
     m.run(INPUT,0,0)
     m.put(m.q,0)
     m.run(OSD)
+
+
+SOURCE = R+0x10000
+ATTRS = {0x1900: 1, 0x181a: 3}
+SDK_SERVICES = {0x101f3202:0,0x1019816a:0,0x101875d2:0,0x1006596e:0,
+                0x100629b0:0,0x100639de:0,0x10062c94:1,0x1020a61e:0,
+                0x10209a4e:0,0x1020a664:0,0x1020a876:0,0x1020a766:56,
+                0x1020a8f6:0,0x10198b38:0,0x1018731a:0,0x1018720e:1,
+                0x101951e0:0,0x1022d230:0,0x10360c62:0}
+
+def press(m,keys):
+    bank = SOURCE+64
+    m.put(bank,keys,m.get(m.q+16))
+    m.run(KEYS,end=KEYS+8,regs={4:bank,5:bank+4},replay={6:bank-0x18c})
+
+
+def arm(m,mode):
+    # Run the real SDK copy, callback vector, stop request and count listener.
+    # Model attribute services, RTOS signals, capacity and sensor submission.
+    m.services.update(SDK_SERVICES)
+    for addr in SDK_SERVICES:
+        m.u.hook_add(UC_HOOK_CODE,m.service,begin=addr,end=addr)
+    m.pool(mode)
+    m.ms=100
+    m.put(SOURCE,MEDIA,1,0,0,0)
+    press(m,0x80000000)
+    assert m.run("poll",SOURCE)==9
+    assert m.get(CALLBACK46)==m.fn["complete"]|1
+    assert m.get(CAP+8)&255==2 and 0x1020a8f6 in m.calls
+
+
+def expose(m,i):
+    m.ms+=60
+    r=R+0x20000*i
+    jpeg=request(m.u.mem_write,r,i)
+    # Producer publishes only the epoch-local sequence, owner and DCF ID.
+    m.put(SOURCE+8,i,r+0x4800,i<<5)
+    m.put(SOURCE+32,1)
+    m.run(INPUT,0x04100078,SOURCE+32)
+    assert m.get(CAP+0x40)==i and m.get(m.q+160)==i
+    return jpeg
+
+
+@pytest.mark.parametrize("mode,limit",[(2,3),(3,5)])
+def test_automatic_burst(m,mode,limit):
+    arm(m,mode)
+    assert m.free()==80-4*limit
+    photos={i:expose(m,i) for i in range(1,7)}
+    m.ms+=10
+    press(m,0xc0000000)
+    expose(m,7)
+    # A native post-trigger frame and five delayed file completions.
+    m.save(R+0x20000*7,False)
+    m.save(R+0x20000*4,True)
+    press(m,0)
+    assert m.run("poll",SOURCE)==3
+    assert m.get(CAP+8)&255==3
+    m.run(INPUT,0x04100079,0)
+    assert not m.get(CALLBACK46) and not m.get(CAP+0x40)
+    assert m.run("poll",SOURCE)==0
+    assert m.run("poll",SOURCE)==1  # wait for all native LEAVE acknowledgements
+    for i in (2,5,1,6,3):
+        m.save(R+0x20000*i,True)
+    for _ in range(7):
+        assert m.run("poll",SOURCE)==0
+    assert m.run("poll",SOURCE)==6 and m.free()==80
+    kept=range(7-limit,7)
+    assert list(m.files)==[i<<5 for i in kept]
+    assert all(m.files[i<<5]==photos[i] for i in kept)
+
+
+def test_unowned_count_locks_and_forwards(m):
+    arm(m,2)
+    m.put(CALLBACK46+4,NOTIFY|1)
+    m.put(SOURCE+32,1)
+    m.run(INPUT,0x04100078,SOURCE+32)
+    assert m.get(m.q+132)==4 and m.get(m.q+160)==0
+    request(m.u.mem_write,R,1)
+    m.save(R,False)
+    assert m.free()==68

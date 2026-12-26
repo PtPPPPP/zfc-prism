@@ -12,7 +12,7 @@ from zfc_prism.wlcp import CHECK_BASES, LINK_BASE, relocate, unpack_wlcp
 
 OUT = ROOT / "outputs/phase4/m17"
 ENTRY = tuple("pc_" + name for name in
-              "init cycle keys input begin track edge enter intercept leave ack end step icon".split())
+              "init cycle keys input poll complete begin track edge enter intercept leave ack end step icon".split())
 UI = tuple("zfc_menu_" + name for name in
            "init get_page is_owned open_root open_direct_lut prepare_row on_rows_build render action fill_page".split())
 FROZEN = ("f3ec0a1e9a5e932f3ba6a340a3ccb1215e01a4b8e0a12b4c331538b24b4779a8",

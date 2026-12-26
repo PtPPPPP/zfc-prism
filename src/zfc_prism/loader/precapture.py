@@ -17,6 +17,15 @@ SITES = {KEYS: "a4f5c6762a68301d", INPUT: "2de9fc47684a0e46",
          ENTER: "ff4d2146fd486a699047", LEAVE: "e74821466a69401c9047", SAVE: "0020394605f13002"}
 # Range digests cover complete routines, literal pools and configuration data.
 WINDOWS = {
+    0x10209B48: (0x7C, "5aa0cc16e196048d5326fdf39495fdb8d8fa10ebd8f8d520691d8f3b4dc4e08f"),  # native stop
+    0x1020B3D2: (0x18, "f5ae670e400a20df8b3af7d25600c61a6d5ef6c8757faa2754c9a154403a546f"),  # SDK stop
+    0x1020C2B0: (0x88, "8009d2d0fe934c44238f8d80569b5fb5c3362424debc113f88fc85c214807d1f"),  # stage setters
+    0x1020C5FC: (0x8A, "fd488c0822b23e0a4ee94bcc463fb7826c3c2366fd0366d0af90379ec0b69019"),  # terminal and callback 46
+    0x100A764A: (0x60, "30064d8f18dc5ec5dd64bcd3d77a131c692785479357a0e02358e24c47419952"),  # owner +324 allocation
+    0x1009F9A6: (0x12, "99b748a9391fc9016a354ca7764d04143b2a5ee8c50302f973059697d6a26cd7"),  # info +e7
+    0x100A118E: (0x12, "513434eb7ecf228a2cb6452a3fb8ea78f7f877c5859dfd249411e259db973474"),  # info +220
+    0x10141516: (0x4A, "c3129b8c0264b8fa6640041fedeee383b0b83305971b50a2db682759005534f6"),  # format == 3
+    0x102B0844: (0x78, "ef982cb1935bd68be93d3d1b92d97c4a6279d1563a986097109e33e944bb423b"),  # dimensions and info +33c
     0x10493562: (0x24, "48568106f8b7cff63a6ec5d39545d3b7599dffe6b31ff684c9bb66633d885791"),  # DX / square / wide property dispatch
     0x1153B648: (0x70, "994829a8be4f9b3fd8794a337d82f18e91b644290838ee59804e740d86445b41"),  # area controls
     0x1153C7AC: (0x54, "3b65df6eb44c0937b14fb09db6c92a263266128f5024afbe821f4e6268aa463d"),  # white balance controls
@@ -102,11 +111,15 @@ def install(plan, kernel, symbols, standalone=None):
         dest = stub(name, asm)
         plan.edit(site, jump(site, dest, len(raw)), "pre_" + name, expected=raw, is_code=True)
 
-    plan.on_load(stub("boot", f"""
-        push {{r4,lr}}; {ctx} {constant('r1',path)} {invoke(f['pc_init'])} pop {{r4,pc}};
-    """))
-    # Keep the SDK copy private and uncalled until an exposure ID source is proven.
     f["sdk"] = sdk_entry_copy.add(plan) & ~1
+    complete = stub("complete", f"""
+        mov r1,r0; {ctx} {constant('r12',f['pc_complete']|1)} bx r12;
+    """)
+    plan.on_load(stub("boot", f"""
+        push {{r4,lr}}; {ctx} {constant('r1',path)}
+        {constant('r2',f['sdk']|1)} {constant('r3',complete|1)}
+        {invoke(f['pc_init'])} pop {{r4,pc}};
+    """))
     hook(KEYS, "keys", f"""
         sub.w r6,r4,#0x18c; ldr r2,[r5]; adds r0,r6,#4;
         push {{r0-r3,r12,lr}}; ldr r1,[r4]; {ctx} {invoke(f['pc_keys'])}

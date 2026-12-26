@@ -11,6 +11,9 @@ POOL, UNIT, SLOT = 0xC1DBC4E0, 0x34C800, 0xC18895C0
 FILLER, TABLE = 0xC2890588, 0xC265D1E4
 EPOCH, MEDIA = 7, 0x1234
 
+CAP = 0xc18aa5d8
+CALLBACK46 = 0xc23a5c04 + 4*0x46
+
 
 def words(*values):
     return struct.pack(f"<{len(values)}I", *values)

@@ -3,20 +3,16 @@
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。最近一次记录的实体卡版本为 M16。
 
 ## 2026-12-26 · M17 预拍摄与 NEF XMP 裁切
-
-- [M17 锚点、偏移、哈希与边界](M17-PRECAPTURE.md)。独立包 `37,120` B（14 编辑，SHA-256 `e656b4aa049f810bf54f73a546b132932afeffb1fa0443cbdeb58382ed19e5b8`），全合包 `587,108` B（75 编辑，SHA-256 `2d96845eea690a19147f0b1c1c0492c5273f7e3d54ee950ccaa7a9bfeec85087`）。0 VFP、0 `bic sp`、0 重叠、0 缺字。
-- 已修复 `precapture.c` 全部 6 处 C 1.81 `info`（`[owner+0x3a4]`）相对 Z30 `-8` B 偏移（`0xE7`/`0x220`/`0x33C`/`0x25B2`/`0x261C`/`0x2650`）及 `pc_icon()` 切档残像素清理。`CRD_SITE` 与 M16 颗粒共享单链，DX 下写入 `crs:` 画幅裁切（`AREA_KEY=0x403`）。
-- `fast_gate.py m17` **31 通过、0 跳过**（0.86s），3 次 QEMU 冷启动（`menu`/`restore`/`full`）均 `S=01`、`unmodeled=copy_reject=0`。`fn-lut`（78 通过）与 `m18`（16 通过）冻结回归哈希未变。
-- `PRECFG.BIN` 32 B（`WPC1`）默认及损坏关闭。**未装卡，`camera_verified: false`**。3/5 档自动采集尚未接通（缺曝光序号到 `request/owner/info/id/lease` 唯一映射、可靠卡代次与静音/连拍准入证明），普通拍摄即使选 3/5 仍走原厂。
+- [M17 锚点、哈希与边界](M17-PRECAPTURE.md) 独立 39,152 B / 合包 589,108 B。失租保留旧槽登记，当前 JPEG 回原厂。修正 LCD 切档和 info 窗口。DX 裁切与颗粒共享 CRD。
+- `fast_gate.py m17` 35 通过、0 跳过，QEMU 3/3。Unicorn 实跑私有 SDK 与 78/79，3/5 档乱序回写通过。QEMU 模拟采集接口，半按缓存、松手取消、归还通过。
+- `PRECFG.BIN` 32 B 默认关闭。仅离线注入调度、准入、卡代次及曝光 owner/ID。实机缺少已证实的数据源，3/5 档保持原厂，未装卡，`camera_verified: false`。
 
 ## 2026-12-26 · M18 Gyroflow 与视频曲线
-
 - [M18 构建、锚点、哈希与仿真范围](M18-GYRO.md)。独立包 87,160 B，组合包 560,228 B。两处新增钩子与 Fn 68 处编辑零重叠。0 VFP、0 `bic sp`。
 - `fast_gate.py m18` 16 项通过、0 跳过，两次 QEMU 冷启动各回读 24 帧、160 个合成 IMU 样本。原厂文件服务执行改名、追加、删临时文件。FIFO 与录像事件由测试注入。Fn 回归 78 项通过，哈希不变。
 - 四份主机预设与 PC 效果图在 `outputs/phase4/m18/`。未装卡。曝光走 NCTG。真机轴向、K/R、吞吐、回放、防抖与视频色彩待验。
 
 ## 2026-12-26 · 照片 Fn 与双拨盘
-
 - 从 `20c7313` 合入 Codex 后端 `fc4f8cc` 和 Antigravity 条带 `7bdbe63`。见 [功能与证据范围](FN-LUT.md) 和 [第三方许可](../THIRD_PARTY_NOTICES.md)。后续由 Antigravity 规划，Codex 执行、验证、交接和推送。
 - 通过「扩展功能 → 照片色彩 → Fn 风格快调」分配。保留原厂 f2，锁定不启用未验证的 15 个 f2 窗口。已按 `NEXT-PLAN.md` 及 GPT 审查修复 State 9 路由（`0x10303246`）、消除全部 `bic sp, sp, #7`、Row 1/轮询完成刷新、`assign_request` 锁超时清理与磁盘尽力恢复、`FNPREV` 双写失败保留原 `r->previous`。合计 **68 处编辑、612 处尾部重定位**。
 - 复核 `386c38c` 后修复主图队列并发。用发布序号和原子比较交换防止旧调用误清同地址新记录。入队、出队、旧表复用扫描共享非阻塞保护，争用时放弃本次处理。满队列重复消息只更新原槽。新增 5 项回归，覆盖指定交错、回绕和竞争，未验证真机双核时序。
@@ -25,7 +21,6 @@
 - 仿真用合成表、注入的 State 9 与按住位（`fn_inputs=injected`，`fn_property_restore=simulated`，`native_fn_events_verified=false`，`lcd_evf_pixels_verified=false`）。部分预览元数据仍由夹具设置。原生事件到条带的完整链路、LCD/EVF 像素、实体按键与真机连拍时序尚未验收。
 
 ## 2026-12-23 · 拍摄选项
-
 - [Batch 1 使用说明与 14 处钩子](BATCH1-CAPTURE.md) · [来源与许可证](../THIRD_PARTY_NOTICES.md)。完整保留 M16，新增「扩展功能 → 拍摄选项」第六行，页面 966。右键循环，左键返回。简中用中文，繁中与英文系统用英文。
 - 七行依次为视频码率、慢动作时间、视频旋转、NEF 压缩、LCD 红光显示、MTP 文件加速、对焦框颜色。首次启动保持原设置。独立配置 `A:\ZFC\CAPCFG.BIN` 32 B，长度、校验值或范围错误时整组回退。
 - **最终文件** `outputs/phase4/batch1/WL.PAT`，444,180 B，SHA-256 `6204e92e0d720b8cde92d4ff20412df4ab649aa94ae05b151aa5a86edb099b25`。只在忽略目录生成。GitHub 仅收源码、测试、文档和许可。
@@ -58,7 +53,7 @@
   - **CPU ceiling**: dual-core `CA7` (`0x105B6996`), `SMP T-Kernel 1.00.01`, `CP10/11` VFP/NEON disabled at `0x10035724` (76 B switch frame). Real-HW 20.7 MP scalar 65³ LUT = `2.03 s` (~10 Mpx/s). **No CPU per-pixel loops for 30/60fps video or liveview.**
   - **GPU / Liveview**: `GEVG_GP/PPF/PSC` (OpenVG 1.1 / GLES) + cached preview alias `0x34000000 -> 0xCEA00000` (100 MiB). Use for **M15.2** true RGB histogram, Waveform, False Color, XPAN masks, and **M16** `Fn+Dial` floating bar.
   - **ISP / Video color**: dual `MIPU_0/1` (0-CPU 3×3 CMAT + 412B Gamma + 516B Tone + 36B Hue/Sat). Extend to **M18** video (Flat-Pro / pseudo N-Log / film curves, 0 frame drops).
-  - **Pools / RAM (2 GiB, MMU `0x10030000`)**: config-2 table `0x11687144` = `1,056.9 MiB` (`Pool 0 = 812.06 MiB` cached = 163×4.98 MiB; `Pool 8/9 = 118.27 MiB` each). **M17** targets `Pool 0` for Pre-Release Capture (0.5–1 s ring buffer) + crop/watermark/NEF.
+  - **Pools / RAM (2 GiB, MMU `0x10030000`)**: config-2 table `0x11687144` = `1,056.9 MiB` (`Pool 0 = 812.06 MiB` cached = 163×4.98 MiB; `Pool 8/9 = 118.27 MiB` each). **M17** uses variable-block `Pool 16` for 3/5 pre-release JPEGs (500 ms).
   - **Video / IMU**: `H264` table `0x10717144` (max 144/120 Mbps, no H.265/10-bit); `1800s` & `180000 ms @ 0x102A0470` limits; TDK `ICM-42605` 6-axis IMU (gyro + FIFO unused by stock) for **M18** Gyroflow `meta/gyrf` + `[eVR]` (`0x102436C1`).
   - **M19 (independent research)**: `IIP` hardware filters (20.7 MP in tens of ms), `BCM4345C0` 5GHz/`PTPIP`, in-body eVR.
 - **Hard non-goals**: no CPU real-time video 3D LUT, no 10-bit/H.265, no mechanical IBIS, no custom microcode for `A926`/`DSP_0..2`/`TL4_0..1`.

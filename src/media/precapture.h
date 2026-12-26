@@ -41,16 +41,29 @@ struct job {
     u32 state, slot, bytes;
     u8 date[12], dimensions[4], detail[2], scene, flag;
 };
+// Supplied by the exposure producer, never inferred from a file-task arrival.
+// The offline driver publishes owner/id before sequence and keeps this cell
+// alive through drain. No production address has yet been proven for it.
+struct capture_source {
+    u32 media, admitted, sequence, owner, id;
+};
+#define CAP 0xc18aa5d8u
+#define HALF 0x80000000u
+#define FULL 0x40000000u
+#define BURST (MAX_JOBS-8u)
+
 struct queue {
     // Controller configuration and passive counters survive batch reset.
     u32 mode, path, measured, events, sw0, icon, limit, guard;
-    u32 pad[8], cfg[16];
+    u32 sdk, callback, pending, pad[5], cfg[16];
     u32 magic, phase, epoch, origin, window, arena, stride, edge;
     u32 count, retired, cached, dropped, saved, cancelled, post, fault;
     u32 active, lock, worker, expected, sealed_at, cursor, active_limit, media;
     struct block blocks[SLOTS];
     struct job jobs[MAX_JOBS];
     u8 info[0x265c];
+    struct capture_source *source;
+    u32 complete, stopping, terminal;
 };
 _Static_assert(offsetof(struct queue,cfg)==64, "DMA line");
 _Static_assert(sizeof(struct queue)<=16384, "queue arena");

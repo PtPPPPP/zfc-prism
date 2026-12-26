@@ -29,8 +29,9 @@ static int config(struct queue *q,int write) {
     return 1;
 }
 
-void pc_init(struct queue *q,u32 path) {
+void pc_init(struct queue *q,u32 path,u32 sdk,u32 callback) {
     FW(0x1019890c,void,void *,u32)(q,sizeof(*q));
+    q->sdk=sdk; q->callback=callback;
     q->path=path;
     config(q,0);
 }
@@ -47,6 +48,7 @@ static u32 unlock(struct queue *q,u32 result) {
 u32 pc_cycle(struct queue *q) {
     if (!take(&q->guard)) return q->mode;
     if (q->phase==IDLE || q->phase==FINISHED) {
+        STORE(q->pending,0);
         u32 old=q->mode;
         STORE(q->mode,(old+1)&3);
         if (!config(q,1)) STORE(q->mode,old);
@@ -167,21 +169,80 @@ u32 pc_edge(struct queue *q,u32 epoch,u32 tick,u32 full) {
             0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? OK : BUSY;
 }
 
+static u32 clock_ms(void) {
+    uint64_t t;
+    FW(0x101d6708,void,uint64_t *)(&t);
+    return (u32)(t/1000);
+}
+
 void pc_keys(struct queue *q,u32 current,u32 previous) {
     if (!q->mode) return;
     STORE(q->sw0,current);
-    if (LOAD(q->phase)!=LIVE || LOAD(q->edge)) return;
-    u32 full=current>>30&1;
-    if (full || ((previous>>31) && !(current>>31))) {
-        uint64_t t;
-        FW(0x101d6708,void,uint64_t *)(&t);
-        pc_edge(q,q->epoch,(u32)(t/1000),full);
-    }
+    u32 keys=current&(HALF|FULL);
+    if (keys!=HALF) STORE(q->pending,0);
+    else if (q->mode>=2 && !(previous&(HALF|FULL)) &&
+             (q->phase==IDLE || q->phase==FINISHED)) STORE(q->pending,1);
+    if (LOAD(q->phase)==LIVE && !LOAD(q->edge) && keys!=HALF)
+        pc_edge(q,q->epoch,clock_ms(),!!(keys&FULL));
 }
 
+static u32 slot(u32 index) { return FW(0x10060f70,u32,u32)(index); }
+static int owned(struct queue *q) {
+    return q->callback && slot(0x46)==q->callback && !slot(0x47);
+}
+static int busy(void) { return BYTE(CAP+1) || BYTE(CAP+8) || BYTE(CAP+9); }
+static int media_ok(struct queue *q) {
+    return !q->source || LOAD(q->source->media)==q->media;
+}
+static int batch_ok(struct queue *q) {
+    return !q->source || (media_ok(q) && (LOAD(q->complete) || owned(q)));
+}
+
+u32 pc_complete(struct queue *q,u32 event) {
+    if (event==0x04100046 && LOAD(q->source) && LOAD(q->phase)==LIVE)
+        STORE(q->complete,1);
+    return 0;
+}
+
+// Only a count acknowledged by the stock listener can publish an exposure.
+// Never hold a queue lock over the original listener (it can call us back).
 u32 pc_input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32)) {
-    if (q->mode && (event==0x04100078 || event==0x04100079)) q->events++;
-    return original(event,arg);
+    if (!q->mode || (event!=0x04100078 && event!=0x04100079)) return original(event,arg);
+    q->events++;
+    struct capture_source *src=LOAD(q->source);
+    if (!src || LOAD(q->phase)!=LIVE) return original(event,arg);
+    u32 n=LOAD(q->count), tick=clock_ms(), stage=BYTE(CAP+8);
+    int valid=owned(q) && (stage==2 || stage==3) && WORD(CAP+0x40)==n;
+    u32 owner=0,id=0;
+    if (event==0x04100078) {
+        valid=valid && arg && WORD(arg)==1 && n<BURST && LOAD(src->sequence)==n+1;
+        owner=src->owner; id=src->id;
+    }
+    u32 result=original(event,arg);
+    if (!valid || !media_ok(q) || LOAD(q->phase)!=LIVE || LOAD(q->terminal)) {
+        fault(q,INVALID);
+    } else if (event==0x04100079) {
+        if (!LOAD(q->complete) || busy() || WORD(CAP+0x40) || slot(0x46) || slot(0x47))
+            fault(q,INVALID);
+        else STORE(q->terminal,1);
+    } else if (!owned(q) || WORD(CAP+0x40)!=n+1 || LOAD(src->sequence)!=n+1 ||
+               !id || (id&0xe000000fu) || (owner&3) || !external(q,owner,0x3a8) ||
+               (n && (int32_t)(tick-q->jobs[n-1].tag.tick)<=0)) {
+        fault(q,INVALID);
+    } else {
+        for (u32 i=0;i<n;i++) {
+            struct job *j=&q->jobs[i];
+            if (j->tag.id==id || LOAD(j->tag.owner)==owner) {
+                fault(q,INVALID);
+                return result;
+            }
+        }
+        struct job *j=&q->jobs[n];
+        j->tag.epoch=q->epoch; j->tag.id=id; j->tag.owner=owner; j->tag.tick=tick;
+        j->state=TRACKED;
+        STORE(q->count,n+1);
+    }
+    return result;
 }
 
 static int match(struct queue *q,const struct stamp *t,int retired) {
@@ -197,7 +258,7 @@ static int match(struct queue *q,const struct stamp *t,int retired) {
 // Called by the serialized controller while this single-file request is valid.
 // All tracked exposures must be in order. Reserve eight terminal entries.
 u32 pc_track(struct queue *q,const struct stamp *t) {
-    if (t->epoch!=q->epoch || !t->id || (t->id&0xe0000000u) || (t->id&15u) ||
+    if (LOAD(q->source) || t->epoch!=q->epoch || !t->id || (t->id&0xe0000000u) || (t->id&15u) ||
         !t->lease || (t->tick-q->origin)>=0x7fffffffu || !match(q,t,0)) return INVALID;
     if (!take(&q->lock)) return BUSY;
     u32 n=q->count,phase=LOAD(q->phase);
@@ -222,11 +283,25 @@ u32 pc_track(struct queue *q,const struct stamp *t) {
 void pc_enter(struct queue *q,u32 request) {
     if (q->mode==1) { q->measured++; return; }
     if (LOAD(q->phase)!=LIVE && LOAD(q->phase)!=SEALED) return;
+    if (!batch_ok(q)) { fault(q,IO_ERROR); return; }
     u32 count=LOAD(q->count);
+    if (q->source && ((request&3) || !external(q,request,0x4734) ||
+                      WORD(FILE_SLOT) || WORD(FILE_SLOT+4))) return;
     for (u32 k=0;k<count;k++) {
         struct job *j=&q->jobs[k];
-        if (LOAD(j->state)!=TRACKED || j->tag.request!=request) continue;
+        if (LOAD(j->state)!=TRACKED) continue;
+        if (q->source) {
+            // Bind the file lease only now. A later exposure can finish first.
+            u32 owner=j->tag.owner;
+            if (WORD(request+12)!=owner || WORD(request+0xb0)!=j->tag.id) continue;
+            j->tag.request=request;
+            j->tag.info=WORD(owner+0x3a4);
+            j->tag.lease=WORD(owner+0x324);
+            if (!j->tag.lease) { fault(q,INVALID); return; }
+        }
+        if (j->tag.request!=request) continue;
         if (LOAD(q->active) || !match(q,&j->tag,0)) { fault(q,INVALID); return; }
+        if (q->source) COPY(j->date,j->tag.info+0x261c,12);
         q->active_limit=count;
         STORE(j->state,QUEUED);
         STORE(q->active,k+1);
@@ -269,10 +344,12 @@ static int keep(const struct queue *q,const struct job *j,u32 edge) {
     u32 t=j->tag.tick-q->origin;
     return edge!=CANCEL && (!edge || (t<edge && edge-1-t<=q->window));
 }
-static void copy_frame(struct queue *q,struct job *j,u32 record) {
+// Intentional drops belong to the batch (the worker rolls back their IDs).
+// A failed lease must instead leave the current ID with the native writer.
+static u32 copy_frame(struct queue *q,struct job *j,u32 record) {
     struct part p[6];
     u32 bytes=WORD(record+24);
-    if (!keep(q,j,LOAD(q->edge)) || !parts(q,record,p,bytes)) { q->dropped++; return; }
+    if (!keep(q,j,LOAD(q->edge)) || !parts(q,record,p,bytes)) { q->dropped++; return OK; }
     u32 banks=WORD(record+12);
     COPY(j->dimensions,WORD(banks)+2,4);
     COPY(j->detail,WORD(banks+0x14)+12,2);
@@ -291,11 +368,11 @@ static void copy_frame(struct queue *q,struct job *j,u32 record) {
     u32 slot=1;
     while (used & (1u<<(slot-1))) slot++;
     if (slot>q->limit) {
-        if (!old || old>j) { q->dropped++; return; }
-        slot=old->slot; old->slot=0; q->dropped++;
+        if (!old || old>j) { q->dropped++; return OK; }
+        slot=old->slot;
     }
     struct block *b=&q->blocks[slot-1];
-    if (!owns_block(b)) { fault(q,IO_ERROR); return; }
+    if (!owns_block(b)) return fault(q,IO_ERROR);
     u32 dst=b->address;
     for (u32 k=0;k<6;k++) {
         if (!p[k].logical) continue;
@@ -304,9 +381,15 @@ static void copy_frame(struct queue *q,struct job *j,u32 record) {
         if (p[k].pad) COPY(dst+n,0xc2890588u,p[k].pad);
         dst+=p[k].logical;
     }
+    if (!owns_block(b) || !batch_ok(q) || LOAD(q->phase)==FAULT) return fault(q,IO_ERROR);
+    if (old && old->slot==slot) {
+        old->slot=0;
+        q->dropped++;
+    }
     j->bytes=bytes;
     j->slot=slot;
     q->cached++;
+    return OK;
 }
 
 u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
@@ -314,6 +397,7 @@ u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
     u32 ticket=LOAD(q->active);
     if (!ticket || WORD(FILE_SLOT)!=request || WORD(FILE_SLOT+4) || record!=request+0xb0) return 0;
     struct job *j=&q->jobs[ticket-1];
+    if (!batch_ok(q)) { fault(q,IO_ERROR); return 0; }
     if (mode!=(j->tag.id&15u)) return 0;
     if (LOAD(j->state)!=QUEUED || j->tag.request!=request || !match(q,&j->tag,0))
         return 0;
@@ -323,7 +407,11 @@ u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
         return 0;
     }
     STORE(j->state,COPYING);
-    copy_frame(q,j,record);
+    u32 rc=copy_frame(q,j,record);
+    if (rc!=OK || LOAD(q->phase)==FAULT) {
+        STORE(j->state,FORWARDED);
+        return 0;
+    }
     STORE(j->state,CAPTURED);
     return 1;
 }
@@ -404,7 +492,7 @@ static u32 store(struct queue *q,struct job *j) {
     for (u32 sent=0;sent<j->bytes;) {
         u32 n=j->bytes-sent,actual=0;
         if (n>0x100000) n=0x100000;
-        if (FW(0x102b4dc4,u32,u32)(id) ||
+        if (!media_ok(q) || FW(0x102b4dc4,u32,u32)(id) ||
             FW(0x10459fd0,u32,u32,u32,u32,u32 *)(object,data+sent,n,&actual)!=SDK_OK ||
             actual!=n) { status=3; break; }
         sent+=n;
@@ -483,7 +571,7 @@ void pc_icon(struct queue *q) {
     if (!ram(fb,720*480*4) || handle!=WORD(0xc1823da0) || BYTE(0xc1825b01)) return;
     u32 color=(!live || !q->mode) ? 0 : q->phase==FAULT ? 0xffff4030u :
         q->phase==LIVE && q->cached ? 0xff48ff80u : 0xffe0e0e0u;
-    u32 bars=q->limit ? q->limit : (q->mode==2 ? 3u : q->mode==3 ? 5u : 0u);
+    u32 bars=q->mode==2 ? 3u : q->mode==3 ? 5u : 0u;
     for (u32 y=0;y<12;y++) for (u32 x=0;x<20;x++) {
         int on=(!x || x==19 || !y || y==11 || (y>=4 && y<8 && x>=3 && x<3+bars*3));
         volatile u32 *p=(u32 *)fb+(42+y)*720+44+x;
@@ -495,4 +583,83 @@ void pc_icon(struct queue *q) {
     }
     q->icon=color;
     FW(0x1044ddf2,void,u32)(0);
+}
+
+// Serialized task-context entry. The simulator supplies only the unproven
+// admission/media/exposure source and worker scheduling. Never run from SAVE.
+static int ready(struct queue *q,struct capture_source *src) {
+    return (LOAD(q->sw0)&(HALF|FULL))==HALF && LOAD(src->admitted)==1 &&
+           LOAD(src->media) && !LOAD(src->sequence) && !busy() &&
+           !WORD(FILE_SLOT) && !WORD(FILE_SLOT+4) && !slot(0x46) && !slot(0x47);
+}
+
+static u32 abandon(struct queue *q) {
+    if (!release_blocks(q)) return fault(q,IO_ERROR);
+    STORE(q->source,NULL);
+    STORE(q->phase,FINISHED);
+    return REFUSED;
+}
+
+static u32 start_burst(struct queue *q,struct capture_source *src,u32 now) {
+    if (!__atomic_exchange_n(&q->pending,0,__ATOMIC_ACQ_REL)) return BUSY;
+    if (!ready(q,src)) return REFUSED;
+    u32 request[5];
+    request[0]=request[1]=request[3]=0;
+    request[2]=1; request[4]=BURST;
+    u32 rc=pc_begin(q,q->epoch+1,now,LOAD(src->media));
+    if (rc!=OK) return rc;
+    if (!ready(q,src) || LOAD(src->media)!=q->media) return abandon(q);
+    STORE(q->source,src);
+    rc=((u32 (*)(u32 *,u32))q->sdk)(request,q->callback);
+    if (LOAD(q->phase)==FAULT) return q->fault;
+    if (rc && !busy() && !q->count && !q->complete && !slot(0x46) && !slot(0x47))
+        return abandon(q);
+    if (rc || !owned(q) || !media_ok(q) || BYTE(CAP+8)!=2 || BYTE(CAP+9) ||
+        WORD(CAP+0x38)!=1 || !WORD(CAP+0x3c) || WORD(CAP+0x3c)>BURST)
+        return fault(q,INVALID);
+    return STARTED;
+}
+
+// Only the owning worker may stop a burst, including after a SAVE fault.
+static void stop_burst(struct queue *q) {
+    if (!q->stopping && !LOAD(q->complete) && owned(q) &&
+        WORD(CAP+0x38)==1 && BYTE(CAP+8)==2) {
+        u32 zero=0;
+        q->stopping=1;
+        FW(0x1020b3d2,void,u32 *)(&zero);
+    }
+}
+
+u32 pc_poll(struct queue *q,struct capture_source *src) {
+    if (!src || q->mode<2) return REFUSED;
+    u32 phase=LOAD(q->phase);
+    u32 now=clock_ms();
+    if (phase==IDLE || phase==FINISHED) return start_burst(q,src,now);
+    if (src!=LOAD(q->source)) return REFUSED;
+    if (phase==FAULT || !batch_ok(q)) {
+        if (phase!=FAULT) fault(q,IO_ERROR);
+        stop_burst(q);
+        return q->fault;
+    }
+    if (phase==SEALED) {
+        u32 rc=pc_step(q,q->epoch,now,LOAD(src->media));
+        if (rc==DONE) STORE(q->source,NULL);
+        return rc;
+    }
+    if (LOAD(q->terminal)) {
+        if (!LOAD(q->edge)) pc_edge(q,q->epoch,now,0);
+        return pc_end(q,q->epoch,LOAD(q->count),now);
+    }
+    u32 n=LOAD(q->count),edge=LOAD(q->edge);
+    int expired=now-q->origin>=20000;
+    int post=edge && ((n && q->jobs[n-1].tag.tick-q->origin>=edge-1) ||
+                       now-q->origin>=edge-1+2000);
+    if (!q->stopping && (expired || n>=BURST || edge==CANCEL ||
+                         (post && !(LOAD(q->sw0)&FULL)))) {
+        if (!owned(q) || WORD(CAP+0x38)!=1) return fault(q,INVALID);
+        if (!edge) pc_edge(q,q->epoch,now,0);
+        stop_burst(q);
+        return expired ? fault(q,TIMEOUT):STOP;
+    }
+    return expired ? fault(q,TIMEOUT):BUSY;
 }
