@@ -20,6 +20,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 PROFILES = {
+    "m17": {
+        "build": ["/usr/bin/python3", "tools/build_m17.py"],
+        "pytest": ["tests/test_m17_precapture.py", "tests/test_m17_xmp_crop.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_m17_qemu.py"],
+        "static_json": "outputs/phase4/m17/static.json",
+        "qemu_json": "outputs/phase4/m17/qemu.json",
+    },
     "m18": {
         "build": ["/usr/bin/python3", "tools/build_m18.py", "--both"],
         "pytest": ["tests/test_m18_gyro.py", "tests/test_m18_video_curves.py"],
@@ -140,6 +147,19 @@ def main() -> int:
         "l2_result": l2.splitlines()[-1],
         "l3_ran": not args.skip_qemu,
     }
+    if args.target == "m17":
+        combo = json.loads((ROOT / "outputs/phase4/m17/with-full/static.json").read_text())
+        assert "passed" in l2 and "skipped" not in l2
+        for build in (static_info, combo):
+            assert build["overlap"] == build["missing_glyphs"] == build["bic_sp"] == build["vfp"] == 0
+        out.update(camera_verified=False, combo_sha256=combo["sha256"], combo_bytes=combo["bytes"])
+        if not args.skip_qemu:
+            q = json.loads((ROOT / prof["qemu_json"]).read_text())
+            assert q["passed"] and q["persistent"]
+            for case, build in zip(q["scenarios"], (static_info, static_info, combo), strict=True):
+                assert case["sha256"] == build["sha256"] and case["wl_log"] == "S=01"
+                assert case["unmodeled"] == case["copy_reject"] == 0
+            out["cold_boots"] = q["scenarios"]
     if args.target == "m18":
         combo = json.loads((ROOT / "outputs/phase4/m18/with-fn-lut/static.json").read_text())
         for build, edits in ((static_info, 2), (combo, 70)):

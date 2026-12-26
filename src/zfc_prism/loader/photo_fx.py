@@ -127,6 +127,10 @@ def install_photo_fx(
     )
 
     # 2) CRD_SITE (0x101B806E, 12 B): append <crd:GrainAmount/Size/Frequency> before </rdf:Description>.
+    crop = ""
+    if "precapture" in plan.features:
+        from .xmp_crop import after_close
+        crop = after_close(plan, view_mask_ptr)
     crd_hook = hook(
         CRD_SITE,
         "crd_grain",
@@ -139,6 +143,7 @@ def install_photo_fx(
         {constant('r1', CRD_CLOSE)}
         mov r0, r7;
         {invoke(CRD_APPEND)}
+        {crop}
         ldr.w r0, [r4, #0x844];
         {constant('r12', (CRD_SITE + 12) | 1)}
         bx r12;

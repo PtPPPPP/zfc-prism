@@ -1,0 +1,297 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""Replay installed Thumb stubs, native pool manager and mode-0 segment readers."""
+import io
+import json
+
+import pytest
+from PIL import Image
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+from unicorn import arm_const as a
+
+from build_m17 import FIRMWARE, OUT
+from m17_sim import EPOCH, MEDIA, POOL, SLOT, TABLE, UNIT, request, words
+from zfc_prism.loader.precapture import ENTER, INPUT, KEYS, LEAVE, OSD, SAVE
+from zfc_prism.wlcp import LINK_BASE, relocate, unpack_wlcp
+
+BASE, SP, END, NOTIFY = 0xc3000000, 0xc3fff000, 0x10001000, 0x10001010
+R, SDK_OK = 0xc3200000, 0x04370080
+ROM = FIRMWARE.read_bytes()
+
+
+class Machine:
+    def __init__(self, full=False):
+        out = OUT / "with-full" if full else OUT
+        self.info = json.loads((out/"static.json").read_text())
+        patch = unpack_wlcp((out/"WL.PAT").read_bytes())
+        self.fn = {k: BASE + v for k, v in self.info["offsets"].items()}
+        self.q = self.fn["state"]
+        self.u = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        u.mem_map(0x10000000, 0x2300000)
+        u.mem_write(0x10020000, ROM)
+        u.mem_map(0xc1800000, 0x2800000)
+        u.mem_map(0xd4e00000, 80*UNIT)
+        u.mem_write(BASE, relocate(patch.tail, patch.relocs, BASE-LINK_BASE))
+        for e in patch.edits:
+            if e.address in (ENTER, INPUT, KEYS, LEAVE, SAVE, OSD, 0x101b806e):
+                u.mem_write(e.address, relocate(e.replacement, e.relocs, BASE-LINK_BASE))
+        self.services = {0x101988de: 1, 0x101988e4: 1, 0x1020da74: 0xc2a00000,
+                         0x1002c20c: 0, 0x1002c1e4: 0, 0x102c63d4: 0xffffffff,
+                         0x103622c6: SDK_OK, 0x10198112: 1, 0x102b4dc4: 0,
+                         0x10459c4c: 0, 0x10362356: 0, 0x10459fb0: SDK_OK,
+                         0x102ae7cc: 0, 0x102b07f4: 0, 0x10459e20: 1,
+                         0x10459ed4: SDK_OK, 0x10459fd0: SDK_OK, 0x102b4d24: 0,
+                         0x1045d964: 0, 0x101d6708: 0, NOTIFY: 0, 0x10323e50: 0,
+                         0x10323dd4: 0, 0x1032a6e8: 0, 0x1044c1dc: 0}
+        self.calls, self.files, self.chunks, self.meta = [], {}, [], []
+        self.short = False
+        for addr in self.services:
+            u.hook_add(UC_HOOK_CODE, self.service, begin=addr, end=addr)
+        self.put(SLOT-12, NOTIFY|1)
+
+    def put(self, addr, *values):
+        self.u.mem_write(addr, words(*values))
+
+    def get(self, addr):
+        return int.from_bytes(self.u.mem_read(addr, 4), "little")
+
+    def service(self, u, addr, size, _):
+        self.calls.append(addr)
+        x,y,n,out = (u.reg_read(a.UC_ARM_REG_R0+i) for i in range(4))
+        assert u.reg_read(a.UC_ARM_REG_SP)%8 == 0, hex(addr)
+        if addr == 0x101d6708:
+            self.put(x, 500000, 0)
+        elif addr == 0x10459e20:
+            self.files[x] = self.buf = bytearray()
+        elif addr in (0x102b07f4, 0x102b4d24):
+            rec = y if addr == 0x102b07f4 else n
+            ident = self.get(rec)
+            info = self.get(rec + 8)
+            self.meta.append((
+                addr,
+                ident,
+                bytes(u.mem_read(info + 0x261c, 12)),
+                u.mem_read(info + 0x2650, 1)[0],
+                u.mem_read(info + 0x33c, 1)[0],
+            ))
+        elif addr == 0x10459fd0:
+            assert 0 < n <= 1<<20
+            self.chunks.append(n)
+            self.buf.extend(u.mem_read(y,n))
+            self.put(out,n-int(self.short))
+        elif addr == 0x1045d964:
+            assert x == 0x403
+        elif addr == NOTIFY:
+            assert x in (0x041a0030, 0x041a0031)
+        u.reg_write(a.UC_ARM_REG_R0, self.services[addr])
+        u.reg_write(a.UC_ARM_REG_PC, u.reg_read(a.UC_ARM_REG_LR))
+
+    def run(self, entry, *args, end=END, regs=None, replay=None):
+        u = self.u
+        if isinstance(entry, str):
+            entry = self.fn["pc_"+entry]
+            args = (self.q,*args)
+        values = {i:0x77770000+i for i in range(4,12)}
+        values.update(regs or {})
+        for i, v in {**values, **dict(enumerate(args))}.items():
+            u.reg_write(a.UC_ARM_REG_R0+i, v)
+        u.reg_write(a.UC_ARM_REG_SP, SP)
+        u.reg_write(a.UC_ARM_REG_LR, END|1)
+        u.emu_start(entry|1, end, count=2000000)
+        assert u.reg_read(a.UC_ARM_REG_PC)==end, hex(u.reg_read(a.UC_ARM_REG_PC))
+        assert u.reg_read(a.UC_ARM_REG_SP)==SP
+        # ENTER and KEYS intentionally reconstruct displaced r5 and r6.
+        values.update(replay or {})
+        for i,v in values.items():
+            assert u.reg_read(a.UC_ARM_REG_R0+i)==v, (hex(entry),i)
+        return u.reg_read(a.UC_ARM_REG_R0)
+
+    def pool(self, mode):
+        self.run(self.fn["boot"])
+        self.put(self.q,mode)
+        desc = self.get(self.get(0x1013fe08)+16*4)
+        self.put(TABLE,self.get(desc+16))
+        assert self.run(0x100cc07e,desc,16)==1
+        assert self.get(POOL)==0xd4e00000 and self.free()==80
+
+    def free(self):
+        return self.run(0x100cc318,16,UNIT)
+
+    def begin(self, mode=2):
+        self.pool(mode)
+        assert self.run("begin",EPOCH,100,MEDIA)==0
+        assert self.free()==(60 if mode==3 else 68)
+
+    def frame(self, i, large=False):
+        r=R+i*0x200000
+        payload=request(self.u.mem_write,r,i,large)
+        assert self.run("track",r+0x8400)==0
+        return payload
+
+    def save(self, r, own):
+        self.run(ENTER,end=ENTER+10,regs={4:r},replay={5:SLOT-32})
+        self.put(SLOT,r)
+        start=len(self.calls)
+        self.run(SAVE,end=SAVE+(12 if own else 8),regs={4:r,5:r+0x80,7:0})
+        assert not self.calls[start:]
+        self.put(SLOT,0)
+        self.put(r+0x7c,0)
+        self.put(r+0x4800+0x324,0)
+        self.run(LEAVE,end=LEAVE+10,regs={4:r,5:SLOT-32})
+
+    def seal(self,n,full=True):
+        assert self.run("edge",EPOCH,500,int(full))==0
+        assert self.run("edge",EPOCH,501,int(not full))==1
+        return self.run("end",EPOCH,n,502)
+
+    def drain(self,n):
+        for i in range(n):
+            assert self.run("step",EPOCH,503+i,MEDIA)==0
+        assert self.run("step",EPOCH,600,MEDIA)==6 and self.free()==80
+
+
+@pytest.fixture
+def m():
+    return Machine()
+
+
+def test_pool_and_fragmentation(m):
+    m.begin(3)
+    assert m.seal(0,False)==0
+    m.drain(0)
+    # Leave 1 + 44 units. First lease fits, the next must unwind it.
+    first=m.run(0x100cc1ee,R,16,UNIT)
+    middle=m.run(0x100cc1ee,R+8,16,35*UNIT)
+    assert m.run(0x100cc264,first,16)==1
+    assert m.run("begin",EPOCH+1,100,MEDIA)==7
+    assert m.free()==45
+    assert m.run(0x100cc264,middle,16)==1 and m.free()==80
+
+
+def test_order_and_bytes(m):
+    m.begin()
+    photos={i:m.frame(i,i==4) for i in range(1,6)}
+    for i in (4,2,5,1,3):
+        m.save(R+i*0x200000,True)
+    assert m.seal(5)==0
+    m.drain(5)
+    assert list(m.files)==[96,128,160] and max(m.chunks)==1<<20
+    for ident,b in m.files.items():
+        assert b==photos[ident>>5]
+        Image.open(io.BytesIO(b)).load()
+    expected_meta = [
+        (addr, ident, f"20261226{ident>>5:04d}".encode("ascii"), 0x10 + ((ident >> 5) & 7), 2)
+        for ident in (96, 128, 160)
+        for addr in (0x102b07f4, 0x102b4d24)
+    ]
+    assert m.meta == expected_meta
+
+
+def test_bad_frames_keep_ring(m):
+    m.begin()
+    for i in range(1,7):
+        m.frame(i)
+        r=R+i*0x200000
+        if i==4:
+            m.put(r+0xc8,0x2000000)
+        if i==5:
+            m.put(r+0x9000,0)
+        if i==6:
+            m.put(r+0x8100,POOL)
+        m.save(r,True)
+    assert m.seal(6)==0
+    m.drain(6)
+    assert list(m.files)==[32,64,96]
+
+
+@pytest.mark.parametrize("failure",["cancel","short","close","media","timeout","count"])
+def test_terminal(m,failure):
+    m.begin()
+    m.frame(1)
+    if failure!="timeout":
+        m.save(R+0x200000,True)
+    result=m.seal(2 if failure=="count" else 1,failure!="cancel")
+    if failure=="cancel":
+        m.drain(1)
+        assert not m.files
+        return
+    m.short=failure=="short"
+    if failure=="close":
+        m.services[0x102b4d24]=3
+    if failure!="count":
+        result=m.run("step",EPOCH,21000 if failure=="timeout" else 503,MEDIA+(failure=="media"))
+    assert result in (2,4,5) and m.get(m.q+132)==4
+    assert m.run("begin",EPOCH+1,700,MEDIA)==1 and m.free()==68
+
+
+@pytest.mark.parametrize("kind",["measure","unknown","raw","dual","P","changed","raw_e7","flag_25b2","fmt_220"])
+def test_stock(m,kind):
+    if kind=="measure":
+        m.put(m.q,1)
+    else:
+        m.begin()
+    request(m.u.mem_write,R,1)
+    if kind=="raw":
+        m.put(R+0xb0,33)
+        m.put(R+0x8410,33)
+    if kind=="dual":
+        m.put(R+0x7c,2)
+    if kind=="P":
+        m.put(R+4,1)
+    if kind=="raw_e7":
+        m.u.mem_write(R+0x5000+0xe7,b"\x01")
+    if kind=="flag_25b2":
+        m.u.mem_write(R+0x5000+0x25b2,b"\x01")
+    if kind=="fmt_220":
+        m.u.mem_write(R+0x5000+0x220,b"\x02")
+    if kind=="changed":
+        assert m.run("track",R+0x8400)==0
+        m.put(R+0x4800+0x324,0)
+    if kind in ("dual","raw","P","raw_e7","flag_25b2","fmt_220"):
+        assert m.run("track",R+0x8400)==2
+    m.save(R,False)
+    assert m.get(m.q+8)==int(kind=="measure")
+
+
+def test_icon_bar_clear(m):
+    fb = 0xc3800000
+    dim = R
+    m.put(dim, 720 | (480 << 16))
+    m.put(0xc1823da0, 1)
+    m.u.mem_write(0xc1825b01, b"\x00")
+    # Make LCD live-plane check read non-zero at 0x20145200 & 0x20144110
+    m.u.mem_map(0x20144000, 0x2000)
+    m.put(0x20145200, 1)
+    m.put(0x20144110, 1)
+    for addr, val in ((0x1044b652, dim), (0x1021553e, fb), (0x1044ddf2, 0)):
+        m.services[addr] = val
+        m.u.hook_add(UC_HOOK_CODE, m.service, begin=addr, end=addr)
+    def px(x, y):
+        return m.get(fb + ((42 + y) * 720 + 44 + x) * 4)
+    # Pre 5 (5 bars: x=3..17)
+    m.put(m.q, 3)
+    m.put(m.q + 24, 5)
+    m.run("icon")
+    assert px(0, 0) == 0xffe0e0e0 and px(15, 5) == 0xffe0e0e0
+    # Switch to Pre 3 (3 bars: x=3..11; x=12..17 must clear to 0)
+    m.put(m.q, 2)
+    m.put(m.q + 24, 3)
+    m.run("icon")
+    assert px(0, 0) == 0xffe0e0e0 and px(10, 5) == 0xffe0e0e0
+    assert all(px(x, 5) == 0 for x in range(12, 18))
+    # Switch to Off (border and remaining bars clear to 0)
+    m.put(m.q, 0)
+    m.put(m.q + 24, 0)
+    m.run("icon")
+    assert all(px(x, y) == 0 for y in range(12) for x in range(20))
+
+
+def test_sw_listener_osd(m):
+    m.put(m.q,1)
+    m.put(R,0x80000000)
+    m.run(KEYS,end=KEYS+8,regs={4:R,5:R+4},replay={6:R-0x18c})
+    assert m.get(m.q+16)==0x80000000
+    m.run(INPUT,0,0)
+    m.put(m.q,0)
+    m.run(OSD)

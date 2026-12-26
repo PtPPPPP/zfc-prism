@@ -205,6 +205,9 @@ def install_menu_framework(
     capture = "capture_tick" in menu_symbols
     if capture:
         root_ids = (*root_ids, 0x2446)
+    pre = plan.features.get("precapture")
+    if pre:
+        root_ids = (*root_ids, 0x2450) if capture else (ml.ROOT_IDS[0],)
     rows = len(root_ids)
     menu_box = plan.alloc(bytes(1536 if fx else 1216 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
@@ -452,6 +455,14 @@ def install_menu_framework(
     if recipe:
         assert len(str_ptrs) == 173
         str_ptrs.extend((plan.alloc(b"Fn style dial\0"), plan.alloc("Fn 风格快调\0".encode("utf-16le"))))
+    if pre:
+        from .precapture import LABELS
+        assert len(str_ptrs) <= 256
+        str_ptrs.extend([0] * (256 - len(str_ptrs)))
+        str_ptrs.extend([pre["state"], pre["pc_cycle"] | 1])
+        for en, zh in LABELS:
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address

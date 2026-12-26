@@ -189,6 +189,9 @@ def install_view(plan, state, funcs):
     if "capture_tick" in funcs:
         from .capture_options import STATE_OFFSET
         tick = constant("r0", state - 896 + STATE_OFFSET) + invoke(funcs["capture_tick"])
+    if "precapture" in plan.features:
+        pre = plan.features["precapture"]
+        tick += constant("r0", pre["state"]) + invoke(pre["pc_icon"])
     hook(0x1032402E, "osd_commit", f"""
         push {{r4,lr}};
         bl inner;

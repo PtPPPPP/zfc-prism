@@ -545,11 +545,24 @@ static void fx_crd_hook(struct fx_state *fx, struct fx_crd_writer *w) {
     n_fq[5]='F'; n_fq[6]='r'; n_fq[7]='e'; n_fq[8]='q'; n_fq[9]='u';
     n_fq[10]='e'; n_fq[11]='n'; n_fq[12]='c'; n_fq[13]='y'; n_fq[14]=0;
 
+#ifdef M17
+    /* 101b809a passes r2 as the format and &stacked_r3 as the va_list. */
+    typedef void (*crd_el_fn)(U, U, U, U);
+    char fmt[4];
+    fmt[0]='%'; fmt[1]='u'; fmt[2]=0;
+#else
     typedef void (*crd_el_fn)(U, U, U);
+#endif
     crd_el_fn emit = (crd_el_fn)(uintptr_t)(FX_CRD_ELEMENT_FN | 1u);
+#ifdef M17
+    emit(PTR(w), PTR(n_amt), PTR(fmt), amount);
+    emit(PTR(w), PTR(n_sz), PTR(fmt), size);
+    emit(PTR(w), PTR(n_fq), PTR(fmt), freq);
+#else
     emit(PTR(w), PTR(n_amt), amount);
     emit(PTR(w), PTR(n_sz), size);
     emit(PTR(w), PTR(n_fq), freq);
+#endif
     fx->crd_hits++;
 }
 

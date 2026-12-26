@@ -593,6 +593,20 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
 
     if (page_idx == ROOT_PAGE) {
         put_pair(m, SLOT_ROOT_TITLE, S_ROOT, zh);
+#ifdef M17
+#ifdef CAPTURE_OPTIONS
+#define PRE_ROW 6u
+#define PRE_ID 0x2450u
+#else
+#define PRE_ROW 0u
+#define PRE_ID ROOT_ID_BASE
+#endif
+        put_pair(m,m->label_slots[PRE_ROW],258,zh);
+        put_pair(m,m->value_slots[PRE_ROW],260+2*RD(str_ptr(m,256)),zh);
+#ifndef CAPTURE_OPTIONS
+        return;
+#endif
+#endif
         put_pair(m, m->label_slots[0], S_STATUS, zh);
         put_pair(m, m->value_slots[0], S_LOADED, zh);
         put_pair(m, m->label_slots[1], S_LUT, zh);
@@ -1014,6 +1028,16 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     typedef U (*exp_fn)(U);
 
     if (page_idx == ROOT_PAGE) {
+#ifdef M17
+        if (row == PRE_ROW) {
+            ((U(*)(U))str_ptr(m,257))(str_ptr(m,256));
+            open_ext_page(m,ROOT_PAGE,m->root_page,PRE_ID);
+            return;
+        }
+#ifndef CAPTURE_OPTIONS
+        return;
+#endif
+#endif
         if (row == 0u) {
 #ifdef M14
             sound_export(&m->snd);

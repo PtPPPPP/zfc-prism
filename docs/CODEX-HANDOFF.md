@@ -1,6 +1,13 @@
-# Nikon Z fc C 1.81 · M18 离线集成，未装卡
+# Nikon Z fc C 1.81 · M17/M18 离线集成，未装卡
 
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。最近一次记录的实体卡版本为 M16。
+
+## 2026-12-26 · M17 预拍摄与 NEF XMP 裁切
+
+- [M17 锚点、偏移、哈希与边界](M17-PRECAPTURE.md)。独立包 `37,120` B（14 编辑，SHA-256 `e656b4aa049f810bf54f73a546b132932afeffb1fa0443cbdeb58382ed19e5b8`），全合包 `587,108` B（75 编辑，SHA-256 `2d96845eea690a19147f0b1c1c0492c5273f7e3d54ee950ccaa7a9bfeec85087`）。0 VFP、0 `bic sp`、0 重叠、0 缺字。
+- 已修复 `precapture.c` 全部 6 处 C 1.81 `info`（`[owner+0x3a4]`）相对 Z30 `-8` B 偏移（`0xE7`/`0x220`/`0x33C`/`0x25B2`/`0x261C`/`0x2650`）及 `pc_icon()` 切档残像素清理。`CRD_SITE` 与 M16 颗粒共享单链，DX 下写入 `crs:` 画幅裁切（`AREA_KEY=0x403`）。
+- `fast_gate.py m17` **31 通过、0 跳过**（0.86s），3 次 QEMU 冷启动（`menu`/`restore`/`full`）均 `S=01`、`unmodeled=copy_reject=0`。`fn-lut`（78 通过）与 `m18`（16 通过）冻结回归哈希未变。
+- `PRECFG.BIN` 32 B（`WPC1`）默认及损坏关闭。**未装卡，`camera_verified: false`**。3/5 档自动采集尚未接通（缺曝光序号到 `request/owner/info/id/lease` 唯一映射、可靠卡代次与静音/连拍准入证明），普通拍摄即使选 3/5 仍走原厂。
 
 ## 2026-12-26 · M18 Gyroflow 与视频曲线
 

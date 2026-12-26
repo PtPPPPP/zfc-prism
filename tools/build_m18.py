@@ -18,9 +18,10 @@ from zfc_prism.wlcp import CardEdit, CHECK_BASES, LINK_BASE, relocate, unpack_wl
 OUT = ROOT / "outputs/phase4/m18"
 
 
-def compile_kernel():
+def compile_kernel(source="imu_embed", entries=("imu_init", "imu_frame_hook", "imu_tick"), out=OUT):
+    prefix = entries[0].split("_")[0]
     versions = []
-    with tempfile.TemporaryDirectory(dir=OUT) as work:
+    with tempfile.TemporaryDirectory(dir=out) as work:
         elf = Path(work) / "imu.elf"
         raw = elf.with_suffix(".text")
 
@@ -33,8 +34,8 @@ def compile_kernel():
                 "-Os", "-ffreestanding", "-fno-strict-aliasing", "-fno-jump-tables",
                 "-fno-tree-switch-conversion", "-ffunction-sections", "-nostdlib",
                 "-Wall", "-Wextra", "-Werror", "-Wl,--gc-sections,--build-id=none",
-                f"-Wl,-Ttext={base:#x},-e,imu_init,-u,imu_frame_hook,-u,imu_tick",
-                ROOT / "src/media/imu_embed.c", "-lgcc", "-o", elf], check=True)
+                f"-Wl,-Ttext={base:#x},-e," + ",-u,".join(entries),
+                ROOT / f"src/media/{source}.c", "-lgcc", "-o", elf], check=True)
             for line in read("objdump", "-h").splitlines():
                 fields = line.split()
                 if len(fields) > 2 and fields[1].startswith((".rodata", ".data", ".bss", ".got")):
@@ -44,7 +45,7 @@ def compile_kernel():
             subprocess.run(["arm-none-eabi-objcopy", "-j", ".text", "-O", "binary", elf, raw], check=True)
             code = raw.read_bytes()
             symbols = {name: int(addr, 16) - base for addr, name in
-                       re.findall(r"^(\w+) T (imu_\w+)$", read("nm"), re.M)}
+                       re.findall(rf"^(\w+) T ({prefix}_\w+)$", read("nm"), re.M)}
             # ARM ELF mapping symbols separate executable ranges from literal pools.
             marks = sorted((int(row[1], 16) - base, row[7][1])
                            for row in map(str.split, read("readelf", "-sW").splitlines())
@@ -54,7 +55,7 @@ def compile_kernel():
             count = sum(imu.audit(disassemble(code[a:b], base + a, thumb=mode == "t"))
                         for (a, mode), (b, _) in zip(marks, marks[1:]) if mode != "d")
             versions.append((code, symbols, count))
-    assert versions[0] == versions[1], "non-PIC IMU text"
+    assert versions[0] == versions[1], "non-PIC kernel text"
     return versions[0]
 
 

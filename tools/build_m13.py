@@ -27,7 +27,7 @@ QEMU_TELEMETRY = ROOT.parent / "zfc-qemu/.local/verify-telemetry/eg1985_018100_t
 RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
 
 
-def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False, feature_only=False):
+def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False, feature_only=False, pre=False):
     if not feature_only:
         out.mkdir(exist_ok=True, parents=True)
         stock = FIRMWARE.read_bytes()
@@ -57,7 +57,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
         adaptive=True,
         ml=True,
         no_jump_tables=fx,
-        defines=("M16",) + extra if fx else (),
+        defines=("M16",) + extra + (("M17",) if pre else ()) if fx else (),
     )
     np3_kernel, np3_symbols = (None, None)
     if fx:
@@ -107,7 +107,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             *(("view_focal", "view_hist_allowed", "view_init", "view_action", "view_scope_render", "view_crop_jpeg", "view_exif_size", "view_main_size", "view_mask_overlay", "view_pb_preview", "view_pb_sof_match", "view_pb_small_dim") if view else ()),
         ),
         no_jump_tables=True,
-        defines=("CAPTURE_OPTIONS",) + extra if capture else (),
+        defines=("CAPTURE_OPTIONS",) + extra + (("M17",) if pre else ()) if capture else (),
     )
 
     if recipe:
@@ -115,6 +115,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
         strip_kernel, strip_symbols = fn_strip.compile_fn_strip_kernel()
 
     def feature(plan):
+        initial_edits = len(plan.edits)
         installed = install_m13(
             plan,
             m9_kernel,
@@ -134,7 +135,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             install(plan, installed["menu"])
         if recipe:
             r = plan.features["fn_recipe"]
-            assert len(plan.edits) == 52
+            assert len(plan.edits) - initial_edits == 52
             strip = fn_strip.install_fn_strip(
                 plan, ctx=r["ctx"], snapshot=r["fn_snapshot"], submit=r["fn_submit"],
                 label=r["fn_label"], kernel=strip_kernel, symbols=strip_symbols, extension_menu=True)
