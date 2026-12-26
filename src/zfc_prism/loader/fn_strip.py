@@ -60,6 +60,8 @@ STRIP_TICK_FN = 0x10309CC0
 STRIP_COMMIT_OSD = 0x1032402E  # CALL ONLY — already hooked by M15/Batch 1!
 STRIP_EXIT_HELPER = 0x1048725C
 STRIP_GET_CTX = 0x1032319C
+UI_STATE_FN = 0x1030E21C
+NON_LV_DIAL_PRE = 0x102EF9BE
 
 NAMES_ADDR = 0x10750F2C
 NAME_ROWS = 45
@@ -102,8 +104,9 @@ SITES: dict[int, str] = {
     0x103CB192: "696a01293ed0298a02293fd0",  # OVERVIEW_ICON (12 B)
     0x103CAE08: "0490042104aa3046",          # OVERVIEW_NAME (8 B)
     0x103CAE68: "e16840f63f0081f0b1f9514681f009fc",  # OVERVIEW_NAME_SET (16 B)
-    # Fn binding scan, dial map, action filter
+    # Fn binding scan, dial map (LV + State 9 non-LV), action filter
     0x100836AE: "9af83800d0b1e26857f82810",  # BIND_SCAN (12 B)
+    0x10303246: "70b504460546ecf7b7fb",      # NON_LV_DIAL_MAP (10 B, State 9 real path)
     0x103036FC: "352817d025dc0d284cd009dc",  # DIAL_MAP_FN (12 B)
     0x10358572: "1228204603d2bde81040",      # ACTION_FILTER_HOOK (10 B)
     # All 11 native UI State 9 strip hooks + State 9 exit hook
@@ -468,19 +471,52 @@ def install_fn_strip(
         """,
     )
 
+    # State 9 real dial router (0x102F4BF4 -> 0x10303246).
+    hook(
+        0x10303246,
+        "non_lv_dial_map",
+        f"""
+        push {{r0-r4, r12, lr}};
+        mov r4, sp;
+        bic sp, sp, #7;
+        {invoke(UI_STATE_FN)}
+        mov r2, r0;
+        ldr r1, [r4];
+        {constant('r0', state_va)}
+        {invoke(fns['fn_native_action'])}
+        mov sp, r4;
+        cmp r0, #1;
+        pop {{r0-r4, r12, lr}};
+        bne nld_pass;
+        movs r0, #1;
+        bx lr;
+    nld_pass:
+        push {{r4, r5, r6, lr}};
+        mov r4, r0;
+        mov r5, r0;
+        {invoke(NON_LV_DIAL_PRE)}
+        {constant('r12', 0x10303250 | 1)}
+        bx r12;
+        """,
+    )
+
     hook(
         0x103036FC,
         "dial_map",
         f"""
-        push {{r0-r3,r12,lr}};
-        mov r1,r0;
-        movs r2,#9;
+        push {{r0-r4, r12, lr}};
+        mov r4, sp;
+        bic sp, sp, #7;
+        {invoke(UI_STATE_FN)}
+        mov r2, r0;
+        ldr r1, [r4];
         {constant('r0', state_va)}
-        {_aligned_call(invoke(fns['fn_native_action']))}
-        cmp r0,#1;
-        pop {{r0-r3,r12,lr}};
+        {invoke(fns['fn_native_action'])}
+        mov sp, r4;
+        cmp r0, #1;
+        pop {{r0-r4, r12, lr}};
         bne dm_pass;
-        movs r0,#1;
+        movs r0, #1;
         bx lr;
     dm_pass:
         cmp r0, #0x35;
@@ -729,10 +765,16 @@ def install_fn_strip(
         0x10309740,
         "strip_dial_act",
         f"""
-        {constant('r1',STRIP_STATE)}
-        ldrb r1,[r1,#1];
-        cmp r1,#{STRIP_TYPE};
+        {constant('r1', STRIP_STATE)}
+        ldrb r1, [r1, #1];
+        cmp r1, #{STRIP_TYPE};
         bne sd_stock;
+        push {{r0-r3, r12, lr}};
+        mov r1, r0;
+        movs r2, #9;
+        {constant('r0', state_va)}
+        {_aligned_call(invoke(fns['fn_native_action']))}
+        pop {{r0-r3, r12, lr}};
         bx lr;
     sd_stock:
         push.w {{r0, r4-r11, lr}};
@@ -755,12 +797,18 @@ def install_fn_strip(
         {constant('r0', state_va)}
         mov r1, r5;
         {_aligned_call(invoke(fns['fn_native_tick']))}
-        cmp r0,#0;
-        beq stu_done;
-        {constant('r0',state_va)}
+        cmp r0, #0;
+        beq stu_chk_cap;
+        {constant('r0', state_va)}
         {_aligned_call(invoke(fns['fn_caption_widget']))}
-        {constant('r12',0x10309D10 | 1)}
+        {constant('r12', 0x10309D10 | 1)}
         bx r12;
+    stu_chk_cap:
+        {constant('r0', state_va)}
+        ldrb.w r1, [r0, #0x9a];
+        cmp r1, #0;
+        beq stu_done;
+        {_aligned_call(invoke(fns['fn_caption_widget']))}
     stu_done:
         {constant('r12', 0x10309D96 | 1)}
         bx r12;

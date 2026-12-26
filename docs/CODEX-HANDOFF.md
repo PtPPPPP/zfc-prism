@@ -5,10 +5,10 @@
 ## 2026-12-26 · 照片 Fn 与双拨盘
 
 - 从 `20c7313` 合入 Codex 后端 `fc4f8cc` 和 Antigravity 条带 `7bdbe63`。见 [功能与证据范围](FN-LUT.md) 和 [第三方许可](../THIRD_PARTY_NOTICES.md)。后续由 Antigravity 规划，Codex 执行、验证、交接和推送。
-- 通过「扩展功能 → 照片色彩 → Fn 风格快调」分配。保留原厂 f2，不启用未验证的 15 个 f2 窗口。新增 15 个事件及条带窗口，合计 67 处编辑、606 处尾部重定位。条带空间由 608 B 修正为 832 B。
-- `/usr/bin/python3 tools/fast_gate.py fn-lut` 通过。71 项通过，0 跳过。三次 QEMU 冷启动、7 场景、11 张菜单截图，WL.LOG 以 S=01 开头，unmodeled=0，copy_reject=0。
-- 同一份 `outputs/phase4/fn-lut/WL.PAT` 471,968 B，SHA-256 `895da457545adb892904e3216885f50c1d60ff9840bfc5f2e77b04c79d809375`。不装卡。
-- 仿真用合成表、注入的 State 9 与按住位。第二次启动模拟保留 Fn 属性 0，第三次保留默认 0x22 检查原厂优先。Unicorn 的主图完成记录由夹具注入。原生事件到条带的完整链路、LCD/EVF 像素、实体按键与真机连拍时序尚未验收。
+- 通过「扩展功能 → 照片色彩 → Fn 风格快调」分配。保留原厂 f2，锁定不启用未验证的 15 个 f2 窗口。本轮已按 `NEXT-PLAN.md` 修复 State 9 真实拨盘路由（新增 `0x10303246`）、`0x103036FC` 实时查询 `0x1030E21C`、Row 1/轮询完成文案刷新、`m9_call` 忙退回 `ml_drop` 清槽、队列去重/覆写计数、`FNCFG` 回滚与 `r->undo` 解耦、`FNPREV` 清空失败刷新。合计 **68 处编辑、612 处尾部重定位**。
+- `/usr/bin/python3 tools/fast_gate.py fn-lut` 通过。**73 项通过，0 跳过**（8.45s）。三次 QEMU 冷启动、7 场景、11 张菜单截图，WL.LOG 以 S=01 开头，unmodeled=0，copy_reject=0。
+- 同一份 `outputs/phase4/fn-lut/WL.PAT` **472,732 B**，SHA-256 `4e41a17e6fce05302e0547427299050de52b92614eb7682a564299465c28aa16`。不装卡。
+- 仿真用合成表、注入的 State 9 与按住位（`fn_inputs=injected`，`fn_property_restore=simulated`，`native_fn_events_verified=false`，`lcd_evf_pixels_verified=false`）。部分预览元数据仍由夹具设置。原生事件到条带的完整链路、LCD/EVF 像素、实体按键与真机连拍时序尚未验收。
 
 ## 2026-12-23 · 拍摄选项
 

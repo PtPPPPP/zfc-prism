@@ -441,7 +441,12 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
     if(w!=W || h!=H || op!=OP || early) return original(msg,early);
     U pitch=S;
 #endif
-    if(!enter(&x->writer)) return original(msg,early);
+    if(!enter(&x->writer)) {
+#ifdef FN_RECIPE
+        ml_drop(x,msg);
+#endif
+        return original(msg,early);
+    }
 
     struct audit *j=&x->j;
     for(U k=0;k<32;k++) ((U *)j)[k]=0;

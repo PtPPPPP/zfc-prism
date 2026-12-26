@@ -148,7 +148,9 @@ struct fn_strip_state {
 
     /* +0x88: Valid slot table: valid_slots[0]=0, followed by set bits 1..16. */
     uint8_t  valid_slots[FN_STRIP_MAX_SLOTS];
-    uint8_t  pad0[3];
+    uint8_t  last_caption_row; /* +0x99: 0=main/LUT name, 1=sub/strength */
+    uint8_t  caption_dirty;    /* +0x9A: 1=widget refresh needed */
+    uint8_t  pad0;             /* +0x9B */
 
     /* +0x9C: Native mode-3 ASCII tile descriptors (zero unlicensed PNGs). */
     uint32_t row0_ptrs[FN_STRIP_MAX_SLOTS];
@@ -177,6 +179,8 @@ _Static_assert(offsetof(struct fn_strip_state, awaiting_poll) == 0x37, "awaiting
 _Static_assert(offsetof(struct fn_strip_state, orig_gen) == 0x3C, "orig_gen offset");
 _Static_assert(offsetof(struct fn_strip_state, cand_slot) == 0x54, "cand_slot offset");
 _Static_assert(offsetof(struct fn_strip_state, valid_slots) == 0x88, "valid_slots offset");
+_Static_assert(offsetof(struct fn_strip_state, last_caption_row) == 0x99, "last_caption_row offset");
+_Static_assert(offsetof(struct fn_strip_state, caption_dirty) == 0x9A, "caption_dirty offset");
 _Static_assert(offsetof(struct fn_strip_state, row0_ptrs) == 0x9C, "row0_ptrs offset");
 _Static_assert(offsetof(struct fn_strip_state, sub_descs) == 0xF0, "sub_descs offset");
 

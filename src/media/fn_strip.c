@@ -260,6 +260,9 @@ uint32_t fn_strip_open(struct fn_strip_state *s) {
     /* Returning from LCD<->EVF teardown while Fn remained held: keep candidate. */
     if (s->evf_suspend && s->active && !s->cancelled) {
         s->evf_suspend = 0u;
+        s->reserved = s->main_idx | (s->cand_str << 8);
+        s->last_caption_row = 0u;
+        s->caption_dirty = 1u;
         rebuild_strip_desc(s);
         return 1u;
     }
@@ -289,7 +292,9 @@ uint32_t fn_strip_open(struct fn_strip_state *s) {
     s->cand_slot = s->valid_slots[s->main_idx];
     s->cand_str = s->orig_str;
     s->saved_str = s->orig_str;
-    s->reserved=s->main_idx | (s->cand_str<<8);
+    s->reserved = s->main_idx | (s->cand_str << 8);
+    s->last_caption_row = 0u;
+    s->caption_dirty = 1u;
     s->active = 1u;
     rebuild_strip_desc(s);
     return 1u;
@@ -317,6 +322,8 @@ uint32_t fn_strip_dial_filter(struct fn_strip_state *s, uint32_t action, uint32_
         if (prev_slot == 0u && s->cand_slot != 0u) {
             s->cand_str = s->saved_str;
         }
+        s->last_caption_row = 0u;
+        s->caption_dirty = 1u;
         rebuild_strip_desc(s);
         return FN_STRIP_FILT_CONSUME;
     }
@@ -331,6 +338,8 @@ uint32_t fn_strip_dial_filter(struct fn_strip_state *s, uint32_t action, uint32_
             s->pending_sub_dir = -1;
         }
         s->saved_str = s->cand_str;
+        s->last_caption_row = 1u;
+        s->caption_dirty = 1u;
         rebuild_strip_desc(s);
         return FN_STRIP_FILT_CONSUME;
     }
@@ -342,6 +351,8 @@ uint32_t fn_strip_tick(struct fn_strip_state *s, uint32_t *info_buf) {
         uint32_t snap[6];
         if (read_snapshot(s, snap) && snap[5] != FN_STRIP_ST_PENDING) {
             s->awaiting_poll = 0u;
+            s->last_caption_row = 0u;
+            s->caption_dirty = 1u;
         }
     }
     if (!s->active) return 0u;
@@ -656,16 +667,19 @@ uint32_t fn_native_tick(struct fn_strip_state *s, uint32_t *info) {
 }
 
 void fn_caption_widget(struct fn_strip_state *s) {
-    uint32_t enc=0;
-    fn_strip_format_caption(s,0,s->utf16_buf,&enc);
-    uint32_t slot=279, style=enc?59:101;
-    uint32_t write=enc?0x1044cf1f:0x1044cec3;
-    ((void (*)(void *,uint32_t,uint32_t))(uintptr_t)write)(s->utf16_buf,slot,style);
-    if(enc && rd32(0xc20143a8+59*16)==0x02642413) wr8(0xc20143a8+59*16,2);
-    uint32_t w=((uint32_t (*)(uint32_t,uint32_t))0x1044c1d5)(0x100,0xc2019650);
-    if(w) {
-        typedef void (*widget_set)(uint32_t,uint32_t,uint32_t);
-        ((widget_set)0x1044c687)(w,0,0);
-        ((widget_set)0x1044c687)(w,slot,2);
+    uint32_t enc = 0u;
+    uint32_t row = (s->last_caption_row && s->cand_slot != 0u) ? 1u : 0u;
+    fn_strip_format_caption(s, row, s->utf16_buf, &enc);
+    uint32_t slot = row ? 281u : 279u;
+    uint32_t style = enc ? 59u : 101u;
+    uint32_t write = enc ? 0x1044cf1fu : 0x1044cec3u;
+    ((void (*)(void *, uint32_t, uint32_t))(uintptr_t)write)(s->utf16_buf, slot, style);
+    if (enc && rd32(0xc20143a8u + 59u * 16u) == 0x02642413u) wr8(0xc20143a8u + 59u * 16u, 2u);
+    uint32_t w = ((uint32_t (*)(uint32_t, uint32_t))0x1044c1d5u)(0x100u, 0xc2019650u);
+    if (w) {
+        typedef void (*widget_set)(uint32_t, uint32_t, uint32_t);
+        ((widget_set)0x1044c687u)(w, 0u, 0u);
+        ((widget_set)0x1044c687u)(w, slot, 2u);
     }
+    s->caption_dirty = 0u;
 }

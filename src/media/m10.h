@@ -22,7 +22,7 @@ struct ml {
     T q_at[4];
     _Alignas(64) U gate,next,stop;
 #ifdef FN_RECIPE
-    U live_recipe, enqueue_busy, queued_recipe[4], shot_recipe;
+    U live_recipe, enqueue_busy, queued_recipe[4], shot_recipe, q_overwrites;
 #endif
     /* The immutable job parameters can share one line with the lease. */
     _Alignas(64) U table;
@@ -65,18 +65,39 @@ static void ml_enqueue(struct m9_box *x,U msg) {
     }
 #ifdef FN_RECIPE
     __atomic_add_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
+    U recipe_now=__atomic_load_n(&p->live_recipe,__ATOMIC_SEQ_CST);
+    T now_q=lb2_now(5);
+    /* Deduplicate repeated msg so one shot never occupies two ring slots. */
+    for(U i=0;i<4;i++) {
+        if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg) {
+            p->queued_recipe[i]=recipe_now;
+            p->q_at[i]=now_q;
+            __atomic_sub_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
+            return;
+        }
+    }
     U s=__atomic_fetch_add(&p->q_wr,1,__ATOMIC_RELAXED)&3u;
-    __atomic_store_n(&p->q_msg[s],0,__ATOMIC_RELEASE);
-    p->queued_recipe[s]=__atomic_load_n(&p->live_recipe,__ATOMIC_SEQ_CST);
+    if(__atomic_exchange_n(&p->q_msg[s],0,__ATOMIC_ACQ_REL)!=0) p->q_overwrites++;
+    p->queued_recipe[s]=recipe_now;
+    p->q_at[s]=now_q;
 #else
     U s=p->q_wr++&3u;
-#endif
     p->q_at[s]=lb2_now(5);
+#endif
     __atomic_store_n(&p->q_msg[s],msg,__ATOMIC_RELEASE);
 #ifdef FN_RECIPE
     __atomic_sub_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
 #endif
 }
+#ifdef FN_RECIPE
+static void ml_drop(struct m9_box *x,U msg) {
+    struct ml *p=ml_of(x);
+    for(U i=0;i<4;i++) {
+        U expected=msg;
+        __atomic_compare_exchange_n(&p->q_msg[i],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
+}
+#endif
 static int ml_dequeue(struct m9_box *x,U msg,T *at) {
     if(RD(msg+12)!=0x1021640b || RD(msg+16)!=OP) return 0;
     struct ml *p=ml_of(x);

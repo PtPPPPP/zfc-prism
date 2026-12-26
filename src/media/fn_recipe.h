@@ -58,7 +58,17 @@ static int persist(struct recipe *r) {
     for(U i=2;i<=10;i++) w[i]=RD(PTR(r->fx)+4*i);
     if(!verified(s,r->fx->cfg_path)) return 0;
     for(U i=0;i<16;i++) w[i]=0;
-    if(!verified(s,r->backup_path)) return 0;
+    if(!verified(s,r->backup_path)) {
+        /* Both primary files are already committed & verified. Refresh FNPREV
+         * to the new tuple so a reboot cannot silently revert saved state. */
+        U *p=r->previous;
+        p[0]=PREV_MAGIC; p[1]=1; p[2]=s->active_slot; p[3]=s->lv_enable;
+        for(U i=2;i<=10;i++) p[i+2]=RD(PTR(r->fx)+4*i);
+        p[13]=p[14]=0; p[15]=checksum(p,15);
+        for(U i=0;i<16;i++) w[i]=p[i];
+        (void)verified(s,r->backup_path);
+        return 0;
+    }
     r->undo=0;
     return 1;
 }
@@ -150,14 +160,24 @@ void fn_worker(struct recipe *r) {
     if(!wait_enter(&s->locked)) goto done;
     if(r->assign_request) {
         r->assign_request=0;
-        U action=CALL(r->assigned,r->strip) ? r->clear : r->select;
+        U old_assigned=CALL(r->assigned,r->strip);
+        U old_prop=CALL(0x1045d964u,0x1045u);
+        U action=old_assigned ? r->clear : r->select;
         CALL(action,r->strip);
         FN2(r->encode)(r->strip,PTR(s->cfg_wire));
-        result=3;
+        int ok=0;
         if(write_cfg_file(r->strip_path,PTR(s->cfg_wire),32) &&
            read_exact(r->strip_path,PTR(s->cfg_readback),32)) {
-            result=r->undo ? 3 : 0;
-            for(U i=0;i<8;i++) if(s->cfg_wire[i]!=s->cfg_readback[i]) result=3;
+            ok=1;
+            for(U i=0;i<8;i++) if(s->cfg_wire[i]!=s->cfg_readback[i]) ok=0;
+        }
+        if(!ok) {
+            CALL(old_assigned ? r->select : r->clear,r->strip);
+            FN2(0x1045d970u)(0x1045u,old_prop);
+            result=3;
+        } else {
+            /* Decouple FNCFG result from any unrelated FNPREV undo flag. */
+            result=0;
         }
         goto unlock;
     }

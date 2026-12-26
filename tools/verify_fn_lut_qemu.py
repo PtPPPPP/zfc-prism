@@ -86,14 +86,18 @@ class Recipe(Capture):
             held(False)
             assert invoke("fn_strip_bind_mode",0x1045)==0x19
             assert invoke("fn_strip_bind_mode",0x1087)==0
+            assert int(s.input(0x10080914,[0x19])["registers"]["r0"],16)==0x18
             assert invoke("fn_strip_open")==1
             assert invoke("fn_strip_exit")==0 and read(strip+112)==0
             assert invoke("fn_strip_open")==1 and turn(0x46)==1
             assert turn(0x53)==0 and invoke("fn_strip_exit")==0
             assert read(strip+112)==0 and read(strip+58,1)==0
             assert invoke("fn_strip_open")==1
+            # Exercise the real relocated State 9 dial router 0x10303246.
+            assert int(s.input(0x10303246,[0x46])["registers"]["r0"],16) in (0x46, 1)
             assert turn(0x46)==1 and turn(0x48)==1
             assert read(strip+84)==1 and read(strip+88)==1
+            assert read(strip+0x99,1)==1  # last_caption_row == 1 (sub/strength)
             held(True)
             assert invoke("fn_strip_exit")==0 and read(strip+54,1)==1
             assert invoke("fn_strip_open")==1 and read(strip+84)==1

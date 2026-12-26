@@ -43,6 +43,7 @@ class Recipe(Camera):
         self.ml = self.x + 81408
         self.lv = BASE + self.info["offsets"]["lv_arena"]
         self.files, self.io, self.wakes, self.fail, self.now = files, [], 0, None, 101
+        self.write_hook = None
         self.put(self.s+48, self.fn["m9_init"])
         self.put(self.s+56, self.fn["lv_init"])
         self.put(0xc180ffe4, 1)
@@ -73,7 +74,9 @@ class Recipe(Camera):
             self.put(d, len(part))
             rc = OK
         elif addr == 0x102c647a:
-            if self.name == self.fail:
+            if self.write_hook and self.write_hook(self.name):
+                rc = 1
+            elif self.name == self.fail:
                 rc = 1
             else:
                 self.files[self.name] = bytes(self.mem(b, c))
@@ -296,11 +299,49 @@ def test_installed_strip_and_native_windows(r, stock):
         r.ctx, r.fn["fn_snapshot"], r.fn["fn_submit"], r.fn["fn_label"])
     r.uc.mem_map(0xc2000000,0x20000)
     patch = unpack_wlcp((OUT/"WL.PAT").read_bytes())
+    # Exercise real relocated State 9 hook chain and native windows.
     native = {e.address:e for e in patch.edits if e.address in fn_strip.SITES}
-    assert len(native)==15 and not any(0x103c0000<=a<0x103e0000 for a in native)
+    assert len(native)==16 and 0x10303246 in native
+    assert not any(0x103c0000<=a<0x103e0000 for a in native)
     for addr,e in native.items():
         assert e.expected.hex()==fn_strip.SITES[addr]
         r.write(addr,relocate(e.replacement,e.relocs,BASE-LINK_BASE))
+
+    r.uc.mem_map(0xc2580000,0x10000)
+    ui_state_val = [9]
+    cap_calls = []
+    stock_props = {0x1a0b: 0}
+    def hook_fn(u, addr, _sz, _):
+        a0, a1, a2 = [r.reg(i) for i in range(3)]
+        rc = 0
+        if addr == 0x1030e21c:
+            rc = ui_state_val[0]
+        elif addr == 0x102ef9be:
+            rc = 0
+        elif addr == 0x1041f476:
+            stock_props[a0] = a1
+        elif addr == 0x10484ef0:
+            rc = stock_props.get(a0, 0)
+        elif addr == 0x1044cec2 or addr == 0x1044cf1e:
+            raw = bytes(r.mem(a0, 64))
+            txt = raw.decode("utf-16le").split("\0", 1)[0] if addr == 0x1044cf1e else raw.split(b"\0", 1)[0].decode("ascii")
+            cap_calls.append((a1, txt))
+        elif addr == 0x1044c1d4:
+            rc = RAM + 1536
+        u.reg_write(UC_ARM_REG_R0, rc)
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+    for site in (0x1030e21c, 0x102ef9be, 0x1041f3e6, 0x1041f476, 0x10484ef0,
+                 0x1044c1d4, 0x1044c686, 0x1044cec2, 0x1044cf1e, 0x1048725c, 0x1032319c):
+        r.uc.hook_add(UC_HOOK_CODE, hook_fn, begin=site, end=site)
+
+    # Also stop cleanly at trampoline resume targets exercised directly in isolation.
+    def stop_hook(u, _addr, _sz, _):
+        u.reg_write(UC_ARM_REG_PC, 0x4101F000)  # STOP
+    for site in (0x105317a0, 0x10309d96, 0x10309d10, 0x103095fe):
+        r.uc.hook_add(UC_HOOK_CODE, stop_hook, begin=site, end=site)
+    r.write(0x10303250, b"\x70\xbd")  # pop {r4, r5, r6, pc}
+    for stub in (0x10303708, 0x10303730, 0x1030374e, 0x103037a0, 0x1030371c):
+        r.write(stub, b"\x70\x47")
 
     def call(name,*args):
         return r.run(BASE + dev["functions"][name],dict(enumerate((state,*args))))
@@ -308,25 +349,158 @@ def test_installed_strip_and_native_windows(r, stock):
     assert call("fn_strip_open")==0
     assert r.call("fn_menu",r.ctx,4,0)==1
     assert r.finish()[5]==0 and r.files["FNCFG.BIN"][8]==1
+    # Native State 9 entry chain: mode_to_ui -> ui_notify -> ui_apply_1a0b -> strip_map_1a0b.
     assert r.run(0x10080914,{0:0x19})==0x18
-    r.write(0xc182c859,b"\x19")
+    r.run(0x1053148e,{0:0x18})
+    assert r.mem(0xc25818e6,1)==b"\x18"
+    r.run(0x1053176e,{0:RAM+640},frame=24)
+    assert stock_props[0x1a0b]==0x17
+    assert r.run(0x1030d6d0,{})==1
+    assert r.mem(0xc182c859,1)==b"\x19"
+
     assert call("fn_strip_open")==1
     r.io.clear()
-    assert r.run(0x103036fc,{0:0x47,1:1})==1
+    # Real State 9 dial router 0x10303246 intercepts in State 9 and passes through in State 0.
+    ui_state_val[0] = 0
+    assert r.run(0x10303246,{0:0x47})==0
+    assert r.get(state+84)==0
+    ui_state_val[0] = 9
+    assert r.run(0x10303246,{0:0x47})==1
     assert r.get(state+84)==1
     assert call("fn_native_tick",RAM+512)==1
     assert r.mem(RAM+512+30,1)==b"\1"
-    assert r.run(0x103036fc,{0:0x48,1:1})==1
-    assert r.get(state+88)==1
+    # Sub dial updates last_caption_row=1 -> strip_tick_upd refreshes slot 281 (strength caption).
+    assert r.run(0x10303246,{0:0x48})==1
+    assert r.get(state+88)==1 and r.mem(state+0x99,1)==b"\1"
+    cap_calls.clear()
+    r.run(0x10309cf8,{5:RAM+512})
+    assert any(slot==281 and "75%" in txt for slot,txt in cap_calls)
+    # Also verify awaiting_poll completion refreshes caption even when fn_native_tick returns 0.
     assert call("fn_strip_exit")==1 and call("fn_strip_exit")==0
     assert not r.io and r.get(state+112)==1
+    assert r.mem(state+0x37,1)==b"\1"  # awaiting_poll == 1
     assert r.finish()[2:]==(1,1,0,0)
+    r.write(state+0x33,b"\1")  # tick polls while awaiting_poll
+    cap_calls.clear()
+    call("fn_strip_tick", 0)
+    assert r.mem(state+0x37,1)==b"\0" and r.mem(state+0x9a,1)==b"\1"
+    r.run(0x10309cf8,{5:RAM+512})
+    assert any(slot==279 for slot,_ in cap_calls)
+    r.write(state+0x33,b"\0")
+
+    # Physical S1 via real 0x103036fc cancels and passes through to stock.
     assert call("fn_strip_open")==1
     assert r.run(0x103036fc,{0:0x47,1:1})==1
-    # Physical S1 is passed to stock after cancelling. Never use it as sub-CW.
     assert r.run(0x103036fc,{0:0x53,1:1})==0x53
     assert call("fn_strip_exit")==0 and r.get(state+112)==1
     assert r.mem(path,len(fn_strip.CFG_PATH))==fn_strip.CFG_PATH
     assert r.call("fn_menu",r.ctx,4,0)==1
     assert r.finish()[5]==0 and r.files["FNCFG.BIN"][8]==0
     assert call("fn_strip_open")==0
+
+
+def test_m9_busy_drop_dedup_burst_and_8s_expiry(r):
+    """Verify T2: busy fallback drops q_msg, dedup/burst count, 8s expiry and clock-wrap."""
+    orig_calls = []
+    def orig_hook(u, addr, _sz, _):
+        orig_calls.append((r.reg(0), r.reg(1)))
+        u.reg_write(UC_ARM_REG_R0, 1)
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+    r.uc.hook_add(UC_HOOK_CODE, orig_hook, begin=0x10216206, end=0x10216206)
+
+    assert r.submit(1, 1, 2) == 1
+    r.finish()
+    # 1) m9_call busy fallback (x->writer == 1) must drop msg from q_msg so bank A is reusable.
+    msg, desc = RAM + 128, RAM + 256
+    r.write(msg + 12, struct.pack("<III", 0x1021640b, 0x42181801, desc))
+    r.write(desc + 2, struct.pack("<HH", 4176, 2784))
+    r.call("m9_start", r.x, msg)
+    assert r.submit(2, 8, 3) == 1
+    assert r.finish()[2:] == (8, 3, 0, 0)
+    assert r.call("fn_reusable", r.x, A) == 0
+    r.put(r.x + 0xE0, 1)  # force busy !enter(&x->writer)
+    r.call("m9_call", r.x, msg, 0, 0)
+    r.put(r.x + 0xE0, 0)
+    assert orig_calls == [(msg, 0)]
+    assert r.call("fn_reusable", r.x, A) == 1
+
+    # 2) Duplicate msg stays in 1 slot (q_overwrites stays 0); 5th distinct msg increments q_overwrites.
+    q_ow_off = 0x1A0  # offsetof(struct ml, q_overwrites)
+    msgs = [RAM + 1600 + i * 32 for i in range(5)]
+    for m in msgs:
+        r.write(m + 12, struct.pack("<III", 0x1021640b, 0x42181801, desc))
+    r.call("m9_start", r.x, msgs[0])
+    r.call("m9_start", r.x, msgs[0])  # duplicate
+    assert r.get(r.ml + q_ow_off) == 0
+    for m in msgs[1:]:
+        r.call("m9_start", r.x, m)
+    assert r.get(r.ml + q_ow_off) == 1
+
+    # 3) 8-second protection expiry & clock-wrap safety on preview_start/shot_recipe (bank A retired while B is live).
+    assert r.submit(3, 8, 1) == 1
+    assert r.finish()[2:] == (8, 1, 0, 0)
+    assert r.get(r.s + 132) == B
+    # Clear queued msgs from step 2 so only preview_epoch/preview_start pins A.
+    for m in msgs:
+        r.put(r.x + 0xE0, 1)
+        r.call("m9_call", r.x, m, 0, 0)
+        r.put(r.x + 0xE0, 0)
+    r.put(r.ml + 0x19C, A | 1)  # shot_recipe pins retired bank A
+    # Put preview_epoch == main_epoch and preview_start = 1000.
+    epoch = r.get(r.ml + 0x508)
+    r.put(r.ml + 0x50C, epoch)
+    r.write(r.ml + 0x5D8, struct.pack("<Q", 1000))
+    # Clock wrap (now < preview_start): must NOT prematurely reuse.
+    r.now = 500
+    assert r.call("fn_reusable", r.x, A) == 0
+    # Within 8s window: must NOT reuse.
+    r.now = 1000 + 7_999_999
+    assert r.call("fn_reusable", r.x, A) == 0
+    # Past 8s window: expires preview_epoch and allows reuse.
+    r.now = 1000 + 8_000_001
+    assert r.call("fn_reusable", r.x, A) == 1
+    assert r.get(r.ml + 0x50C) != epoch
+
+
+def test_cfg_fault_injection_consistency(r, stock):
+    """Verify T3: FNCFG rollback/undo decoupling & FNPREV clear-failure safety."""
+    # 1) FNCFG write failure rolls back RAM shadow_assigned & stock 0x1045 prop.
+    props = {0x1045: 0x22}
+    def prop_hook(u, addr, _sz, _):
+        if addr == 0x1045d964:
+            u.reg_write(UC_ARM_REG_R0, props.get(r.reg(0), 0))
+        else:
+            props[r.reg(0)] = r.reg(1)
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+    r.uc.hook_add(UC_HOOK_CODE, prop_hook, begin=0x1045d964, end=0x1045d964)
+    r.uc.hook_add(UC_HOOK_CODE, prop_hook, begin=0x1045d970, end=0x1045d970)
+    state = BASE + r.info["fn_strip"]["state"]
+    r.fail = "FNCFG.BIN"
+    assert r.call("fn_menu", r.ctx, 4, 0) == 1
+    assert r.finish()[5] == 3
+    assert r.mem(state + 0x30, 1) == b"\0"
+    assert props[0x1045] == 0x22
+
+    # 2) Unrelated r->undo == 1 must NOT cause FNCFG write success to report status 3.
+    r.fail = None
+    r.put(r.ctx + 68, 1)  # r->undo = 1
+    assert r.call("fn_menu", r.ctx, 4, 0) == 1
+    assert r.finish()[5] == 0
+    assert r.mem(state + 0x30, 1) == b"\1"
+    r.put(r.ctx + 68, 0)
+
+    # 3) LUTCFG+FXCFG succeed, only clearing FNPREV (2nd FNPREV write) fails -> reboot keeps NEW recipe (8,2).
+    assert r.submit(1, 1, 3) == 1
+    assert r.finish()[2:] == (1, 3, 0, 0)
+    fnprev_writes = [0]
+    def fail_clear(name):
+        if name == "FNPREV.BIN":
+            fnprev_writes[0] += 1
+            return fnprev_writes[0] == 2
+        return False
+    r.write_hook = fail_clear
+    assert r.submit(2, 8, 2) == 1
+    assert r.finish()[2:] == (8, 2, 0, 3)
+    r.write_hook = None
+    reboot = Recipe(stock, r.files)
+    assert reboot.boot()[2:] == (8, 2, 0, 0)

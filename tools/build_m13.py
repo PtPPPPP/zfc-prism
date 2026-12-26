@@ -208,17 +208,19 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             info["capture"]["cpu"] = m13_m["menu"]["funcs"]["capture_tick"] - menu_symbols["capture_tick"] - LINK_BASE
             if recipe:
                 native = {a for a in fn_strip.SITES if not 0x103C0000 <= a < 0x103E0000}
-                assert len(expected)==52 and len(native)==15 and expected.isdisjoint(native)
+                assert len(expected)==52 and len(native)==16 and expected.isdisjoint(native)
                 expected.update(native)
             assert len(patch.edits) == len(expected)
         assert {e.address for e in patch.edits} == expected
         info["sound"] = {k: v-LINK_BASE for k, v in plan.features["sound"].items()}
     if recipe:
         edits = sorted(patch.edits, key=lambda e: e.address)
-        assert len(edits) == 67
+        assert len(edits) == 68
+        assert not any(0x103C0000 <= a < 0x103E0000 for a in native)
         for a, b in zip(edits, edits[1:]):
             assert a.address + len(a.replacement) <= b.address
         info["fn_recipe"] = {k: v - LINK_BASE for k, v in plan.features["fn_recipe"].items()}
+        info["fn_recipe"]["m9_call"] = m13_m["m9"]["m9_call"] - LINK_BASE
         info["fn_recipe"]["m11_init"] = m13_m["m11_funcs"]["m11_init"] - LINK_BASE
         info["fn_recipe"]["fn_fx_load"] = m13_m["menu"]["funcs"]["fn_fx_load"] - LINK_BASE
         info["fn_recipe"]["lv_init"] = m13_m["lv_lut"]["lv_init"] - LINK_BASE
