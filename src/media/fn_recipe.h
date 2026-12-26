@@ -60,13 +60,16 @@ static int persist(struct recipe *r) {
     for(U i=0;i<16;i++) w[i]=0;
     if(!verified(s,r->backup_path)) {
         /* Both primary files are already committed & verified. Refresh FNPREV
-         * to the new tuple so a reboot cannot silently revert saved state. */
-        U *p=r->previous;
-        p[0]=PREV_MAGIC; p[1]=1; p[2]=s->active_slot; p[3]=s->lv_enable;
-        for(U i=2;i<=10;i++) p[i+2]=RD(PTR(r->fx)+4*i);
-        p[13]=p[14]=0; p[15]=checksum(p,15);
-        for(U i=0;i<16;i++) w[i]=p[i];
-        (void)verified(s,r->backup_path);
+         * using a local buffer so r->previous stays consistent if the second
+         * write also fails; always report incomplete cleanup (saved=0). */
+        U committed[16];
+        committed[0]=PREV_MAGIC; committed[1]=1; committed[2]=s->active_slot; committed[3]=s->lv_enable;
+        for(U i=2;i<=10;i++) committed[i+2]=RD(PTR(r->fx)+4*i);
+        committed[13]=committed[14]=0; committed[15]=checksum(committed,15);
+        for(U i=0;i<16;i++) w[i]=committed[i];
+        if(verified(s,r->backup_path)) {
+            for(U i=0;i<16;i++) r->previous[i]=committed[i];
+        }
         return 0;
     }
     r->undo=0;
@@ -151,6 +154,8 @@ static void worker_lock(U *word) {
 void fn_worker(struct recipe *r) {
     worker_lock(&r->gate);
     if(r->status!=1 || r->writing) { __atomic_store_n(&r->gate,0,__ATOMIC_RELEASE); return; }
+    U do_assign=r->assign_request;
+    r->assign_request=0;
     r->writing=1;
     __atomic_store_n(&r->gate,0,__ATOMIC_RELEASE);
     struct m11_box *s=r->s;
@@ -158,8 +163,7 @@ void fn_worker(struct recipe *r) {
     U bank=s->m9_lut, hash=RD(x+180);
     int replace=r->slot!=s->active_slot, preview=replace || r->lv!=s->lv_enable;
     if(!wait_enter(&s->locked)) goto done;
-    if(r->assign_request) {
-        r->assign_request=0;
+    if(do_assign) {
         U old_assigned=CALL(r->assigned,r->strip);
         U old_prop=CALL(0x1045d964u,0x1045u);
         U action=old_assigned ? r->clear : r->select;
@@ -174,6 +178,9 @@ void fn_worker(struct recipe *r) {
         if(!ok) {
             CALL(old_assigned ? r->select : r->clear,r->strip);
             FN2(0x1045d970u)(0x1045u,old_prop);
+            /* Best-effort restore on disk in case write succeeded but readback failed. */
+            FN2(r->encode)(r->strip,PTR(s->cfg_wire));
+            (void)write_cfg_file(r->strip_path,PTR(s->cfg_wire),32);
             result=3;
         } else {
             /* Decouple FNCFG result from any unrelated FNPREV undo flag. */

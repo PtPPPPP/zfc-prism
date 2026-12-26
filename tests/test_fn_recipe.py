@@ -288,6 +288,7 @@ def test_two_different_save_failures(r, stock):
 def test_installed_strip_and_native_windows(r, stock):
     """Run actual relocated strip, dispatcher and recipe worker in one address space."""
     from zfc_prism.loader import fn_strip
+    from zfc_prism.assembly import disassemble
     from zfc_prism.wlcp import unpack_wlcp, relocate, LINK_BASE
     dev = r.info["fn_strip"]
     state = BASE + dev["state"]
@@ -299,6 +300,17 @@ def test_installed_strip_and_native_windows(r, stock):
         r.ctx, r.fn["fn_snapshot"], r.fn["fn_submit"], r.fn["fn_label"])
     r.uc.mem_map(0xc2000000,0x20000)
     patch = unpack_wlcp((OUT/"WL.PAT").read_bytes())
+    # Assert zero ARMv7-UNPREDICTABLE `bic sp, ...` across all fn_strip trampolines.
+    from capstone import CS_ARCH_ARM, CS_MODE_THUMB, Cs
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+    tail_bytes = bytes(patch.tail)
+    for name, off in dev["sites"].items():
+        if name.startswith(("name_", "info_", "step_", "row_")):
+            continue
+        va = BASE + (off - LINK_BASE)
+        chunk = tail_bytes[off - LINK_BASE : off - LINK_BASE + 32]
+        for ins in md.disasm(chunk, va):
+            assert not (ins.mnemonic.startswith("bic") and ins.op_str.startswith("sp,")), (name, ins)
     # Exercise real relocated State 9 hook chain and native windows.
     native = {e.address:e for e in patch.edits if e.address in fn_strip.SITES}
     assert len(native)==16 and 0x10303246 in native
@@ -424,14 +436,17 @@ def test_m9_busy_drop_dedup_burst_and_8s_expiry(r):
     assert orig_calls == [(msg, 0)]
     assert r.call("fn_reusable", r.x, A) == 1
 
-    # 2) Duplicate msg stays in 1 slot (q_overwrites stays 0); 5th distinct msg increments q_overwrites.
+    # 2) Duplicate msg retires old slot and republishes into 1 slot (q_overwrites stays 0);
+    #    5th distinct msg increments q_overwrites.
     q_ow_off = 0x1A0  # offsetof(struct ml, q_overwrites)
+    q_msg_off = 172   # offsetof(struct ml, q_msg)
     msgs = [RAM + 1600 + i * 32 for i in range(5)]
     for m in msgs:
         r.write(m + 12, struct.pack("<III", 0x1021640b, 0x42181801, desc))
     r.call("m9_start", r.x, msgs[0])
-    r.call("m9_start", r.x, msgs[0])  # duplicate
+    r.call("m9_start", r.x, msgs[0])  # retire+republish duplicate
     assert r.get(r.ml + q_ow_off) == 0
+    assert sum(1 for i in range(4) if r.get(r.ml + q_msg_off + 4 * i) == msgs[0]) <= 1
     for m in msgs[1:]:
         r.call("m9_start", r.x, m)
     assert r.get(r.ml + q_ow_off) == 1
@@ -489,7 +504,14 @@ def test_cfg_fault_injection_consistency(r, stock):
     assert r.mem(state + 0x30, 1) == b"\1"
     r.put(r.ctx + 68, 0)
 
-    # 3) LUTCFG+FXCFG succeed, only clearing FNPREV (2nd FNPREV write) fails -> reboot keeps NEW recipe (8,2).
+    # 3) Lock timeout clears assign_request so it cannot leak to the next LUT switch.
+    r.put(r.s + 0x28, 1)  # s->locked = 1 -> wait_enter times out
+    assert r.call("fn_menu", r.ctx, 4, 0) == 1
+    assert r.finish()[5] == 2
+    assert r.get(r.ctx + 348) == 0  # assign_request cleared before wait_enter
+    r.put(r.s + 0x28, 0)
+
+    # 4) LUTCFG+FXCFG succeed, clearing FNPREV (2nd write) fails, refresh succeeds -> reboot keeps (8,2).
     assert r.submit(1, 1, 3) == 1
     assert r.finish()[2:] == (1, 3, 0, 0)
     fnprev_writes = [0]
@@ -504,3 +526,13 @@ def test_cfg_fault_injection_consistency(r, stock):
     r.write_hook = None
     reboot = Recipe(stock, r.files)
     assert reboot.boot()[2:] == (8, 2, 0, 0)
+
+    # 5) Double FNPREV write failure preserves r->previous (slot 8) and r->undo == 1.
+    prev_slot_before = r.get(r.ctx + 252 + 8)
+    r.write_hook = lambda name: name == "FNPREV.BIN" and fnprev_writes[0] >= 3
+    fnprev_writes[0] = 3
+    assert r.submit(3, 16, 1) == 1
+    assert r.finish()[2:] == (16, 1, 0, 3)
+    assert r.get(r.ctx + 68) == 1
+    assert r.get(r.ctx + 252 + 8) == prev_slot_before
+    r.write_hook = None

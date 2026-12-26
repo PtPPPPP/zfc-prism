@@ -242,7 +242,8 @@ def _aligned_call(asm_body: str) -> str:
     return (
         "push {r4, lr};"
         "mov r4, sp;"
-        "bic sp, sp, #7;"
+        "bic r12, r4, #7;"
+        "mov sp, r12;"
         + asm_body
         + "mov sp, r4;"
         "pop {r4, lr};"
@@ -478,7 +479,8 @@ def install_fn_strip(
         f"""
         push {{r0-r4, r12, lr}};
         mov r4, sp;
-        bic sp, sp, #7;
+        bic r12, r4, #7;
+        mov sp, r12;
         {invoke(UI_STATE_FN)}
         mov r2, r0;
         ldr r1, [r4];
@@ -506,7 +508,8 @@ def install_fn_strip(
         f"""
         push {{r0-r4, r12, lr}};
         mov r4, sp;
-        bic sp, sp, #7;
+        bic r12, r4, #7;
+        mov sp, r12;
         {invoke(UI_STATE_FN)}
         mov r2, r0;
         ldr r1, [r4];
@@ -860,7 +863,8 @@ def install_fn_strip(
             f"""
             push {{r4, lr}};
             mov r4, sp;
-            bic sp, sp, #7;
+            bic r12, r4, #7;
+            mov sp, r12;
             sub sp, #8;
             {constant('r12', label & 0xFFFFFFFF)}
             str r12, [sp];

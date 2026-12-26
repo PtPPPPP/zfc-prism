@@ -443,7 +443,7 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 #endif
     if(!enter(&x->writer)) {
 #ifdef FN_RECIPE
-        ml_drop(x,msg);
+        ml_drop(x,msg,lb2_now(0));
 #endif
         return original(msg,early);
     }

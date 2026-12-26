@@ -67,17 +67,15 @@ static void ml_enqueue(struct m9_box *x,U msg) {
     __atomic_add_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
     U recipe_now=__atomic_load_n(&p->live_recipe,__ATOMIC_SEQ_CST);
     T now_q=lb2_now(5);
-    /* Deduplicate repeated msg so one shot never occupies two ring slots. */
+    /* Never mutate a live published slot in place: atomically retire any
+     * matching msg first, then publish into a freshly claimed slot. */
     for(U i=0;i<4;i++) {
-        if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg) {
-            p->queued_recipe[i]=recipe_now;
-            p->q_at[i]=now_q;
-            __atomic_sub_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
-            return;
-        }
+        U exp=msg;
+        __atomic_compare_exchange_n(&p->q_msg[i],&exp,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     }
     U s=__atomic_fetch_add(&p->q_wr,1,__ATOMIC_RELAXED)&3u;
-    if(__atomic_exchange_n(&p->q_msg[s],0,__ATOMIC_ACQ_REL)!=0) p->q_overwrites++;
+    if(__atomic_exchange_n(&p->q_msg[s],0,__ATOMIC_ACQ_REL)!=0)
+        __atomic_add_fetch(&p->q_overwrites,1,__ATOMIC_RELAXED);
     p->queued_recipe[s]=recipe_now;
     p->q_at[s]=now_q;
 #else
@@ -90,11 +88,13 @@ static void ml_enqueue(struct m9_box *x,U msg) {
 #endif
 }
 #ifdef FN_RECIPE
-static void ml_drop(struct m9_box *x,U msg) {
+static void ml_drop(struct m9_box *x,U msg,T cutoff) {
     struct ml *p=ml_of(x);
     for(U i=0;i<4;i++) {
         U expected=msg;
-        __atomic_compare_exchange_n(&p->q_msg[i],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg && p->q_at[i]<=cutoff) {
+            __atomic_compare_exchange_n(&p->q_msg[i],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        }
     }
 }
 #endif

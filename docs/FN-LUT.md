@@ -22,7 +22,7 @@
 
 在仓库运行 `/usr/bin/python3 tools/fast_gate.py fn-lut`。迭代可加 `--skip-qemu`。产物仅位于被忽略的 `outputs/phase4/fn-lut/`。以同目录 static.json、qemu.json 和 [交接记录](CODEX-HANDOFF.md) 为准。
 
-- Unicorn 在整包重定位后执行真实回调、拨盘入口（含 State 9 真实路由 `0x10303246` 与 `0x103036FC` 实时查询 `0x1030E21C`）、状态 9 入口链（`0x10080914` → `0x1053148E` → `0x1053176E` → `0x1030D6D0`）、`0x10309CF8` 强度/轮询完成文案刷新、`m9_call` 忙退回 `ml_drop` 清槽、重复 `msg` 去重与突发覆写计数、`FNCFG.BIN` 失败回滚及 `r->undo` 解耦、`FNPREV.BIN` 清空失败防静默回滚。文件系统、时钟、任务调度和主图编码成功记录仍由夹具提供；`test_two_shots_and_retries` 及 8 秒到期用例仍直接写入部分预览元数据（`preview_epoch`/`preview_start`/`shot_recipe`）。Antigravity 独立组件测试使用回调桩。M15、M16 的独立算法回归另行编译。
+- Unicorn 在整包重定位后执行真实回调、拨盘入口（含 State 9 真实路由 `0x10303246` 与 `0x103036FC` 实时查询 `0x1030E21C`）、状态 9 入口链（`0x10080914` → `0x1053148E` → `0x1053176E` → `0x1030D6D0`）、`0x10309CF8` 强度/轮询完成文案刷新、`m9_call` 忙退回 `ml_drop` 清槽（带时间戳 cutoff）、无锁重入队去重与原子覆写计数、`FNCFG.BIN` 失败回滚（含磁盘尽力恢复、`assign_request` 锁超时清理及与 `r->undo` 解耦）、`FNPREV.BIN` 清空失败刷新及双失败保留原 `r->previous`。**注**：Unicorn 对上述 ROM 入口的测试对原厂状态查询与部分恢复点使用了测试桩；文件系统、时钟、任务调度和主图编码成功记录仍由夹具提供；`test_two_shots_and_retries` 及 8 秒到期用例仍直接写入部分预览元数据（`preview_epoch`/`preview_start`/`shot_recipe`）。Antigravity 独立组件测试使用回调桩。M15、M16 的独立算法回归另行编译。
 - QEMU 使用合成 LUT、NP3 与虚拟 FAT 卡。实际按键操作扩展菜单，检查缺少已保存的 06、01→08、损坏的 16、Fn 分配、NP3 互斥和 Batch 1。进入条带后使用已安装函数（含 `0x10080914` 与 `0x10303246`）和注入的 State 9、按住位及拨盘值，检查候选、取消、显示切换状态、三种语言的强度文本及一次提交。
 - 新 QEMU 进程默认照片 Fn 属性为 0x22。恢复测试在挂载前模拟上次保留的原厂值 0，另一次保留 0x22 验证原厂优先。原厂属性的物理持久化、完整事件链、半按与拨盘的真实编号、LCD/EVF 像素、连拍 JPEG 一致性和时延没有实机结论。
 
