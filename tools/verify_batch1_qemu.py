@@ -9,6 +9,9 @@ ui = fx.ui
 class Capture:
     out = OUT
 
+    def before_mount(self, session):
+        pass
+
     def check_restore(self, session, base, info):
         pass
 
@@ -64,13 +67,14 @@ class Capture:
         import json
         info = json.loads((self.out / "static.json").read_text())
         s = ui.display_session.Session(
-            fs.path.parent.name + "/restore", firmware_image=ui.RESIDENT,
+            fs.path.parent.name + "/" + getattr(self, "restore_dir", "restore"), firmware_image=ui.RESIDENT,
             sd_image=fs.path, sd_snapshot=True, fresh=True, icount_shift=6,
             device_env={"Z30_PATCHED_EG_SHA256": ui.RESIDENT_SHA,
                         "Z30_SD_CMD12_TRAN_STATE_RESPONSE": "1"},
         )
         try:
             s.run_to(ui.INIT_SLEEP_PC, seconds=90)
+            self.before_mount(s)
             cell, base = ui.wait_for_autonomous_load(
                 s, ui.ZfcLoaderConfig(), label="batch1-restore", max_polls=80)
             assert cell == 1

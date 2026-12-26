@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
 # Adapted from WonderLantern/wonder-lantern-z30 (697a78a)
 # src/z30_extensions/features/photo/{fn_zebra,fn_lut_strip}.py
 # for Nikon Z fc C 1.81 (single Fn button, Photo LUT quick-adjust strip).
@@ -135,9 +136,10 @@ MAINLINE_BATCH1_EDITS: frozenset[int] = frozenset(
     }
 )
 
-STATE_BYTES = 0x260  # >= sizeof(struct fn_strip_state), padded to 64 B alignment.
+STATE_BYTES = 0x340  # >= sizeof(struct fn_strip_state), padded to 64 B alignment.
 
 EXPORTED_SYMBOLS = (
+    "fn_native_action", "fn_native_tick", "fn_caption_widget",
     "fn_strip_init_state",
     "fn_strip_is_assigned",
     "fn_strip_menu_select",
@@ -191,6 +193,7 @@ def compile_fn_strip_kernel(work: Path | None = None) -> tuple[bytes, dict[str, 
                     "-O2",
                     "-ffreestanding",
                     "-fno-jump-tables",
+                    "-fno-tree-switch-conversion",
                     "-ffunction-sections",
                     "-nostdlib",
                     "-Wall",
@@ -255,6 +258,7 @@ def install_fn_strip(
     snapshot: int,
     submit: int,
     label: int,
+    extension_menu: bool = False,
     kernel: bytes | None = None,
     symbols: dict[str, int] | None = None,
 ) -> dict:
@@ -299,40 +303,43 @@ def install_fn_strip(
         ),
     )
 
-    # Copy page 0x150 stock tables and append row 41 (id=0x2E00, Screen 5 — no screen-table edit).
-    names_raw = bytearray(plan.image.read(NAMES_ADDR, NAME_ROWS * 12))
-    names_raw.extend(struct.pack("<3I", PSEUDO_CODE, SAFE_STOCK_ICON, TEXT_SLOT_TITLE))
-    names_copy = plan.alloc(bytes(names_raw), name="fn_strip_names")
-
-    info_raw = bytearray(plan.image.read(INFO_ADDR, ROWS * 20))
-    info_raw.extend(
-        struct.pack("<HHIIHHII", CONTROL_ID, 0, SAFE_STOCK_ICON, 0x15AF, 0x014F, FN_KEY, 5, 7)
-    )
-    info_copy = plan.alloc(bytes(info_raw), name="fn_strip_info")
-
-    steps_raw = bytearray(plan.image.read(STEPS_ADDR, ROWS * 6))
-    # Patch row 40 down-step from +2 to +1, then append row 41 (-1, +2).
-    struct.pack_into("<h", steps_raw, (ROWS - 1) * 6 + 4, 1)
-    steps_raw.extend(struct.pack("<Hhh", CONTROL_ID, -1, 2))
-    steps_copy = plan.alloc(bytes(steps_raw), name="fn_strip_steps")
-
-    # Apply literal & count patches for page 0x150 (42 rows, 46 name entries).
     sites_va: dict[str, int] = {}
+    # Keep the experimental f2 descriptors out of integrated builds. There
+    # is no verified callback for the extra row on this firmware yet.
+    if not extension_menu:
+        # Copy page 0x150 stock tables and append row 41 (id=0x2E00, Screen 5 — no screen-table edit).
+        names_raw = bytearray(plan.image.read(NAMES_ADDR, NAME_ROWS * 12))
+        names_raw.extend(struct.pack("<3I", PSEUDO_CODE, SAFE_STOCK_ICON, TEXT_SLOT_TITLE))
+        names_copy = plan.alloc(bytes(names_raw), name="fn_strip_names")
 
-    def patch_raw(addr: int, name: str, data: bytes) -> None:
-        exp = bytes.fromhex(SITES[addr])
-        plan.edit(addr, data, f"fn_strip_{name}", expected=exp, is_code=False)
-        sites_va[name] = addr
+        info_raw = bytearray(plan.image.read(INFO_ADDR, ROWS * 20))
+        info_raw.extend(
+            struct.pack("<HHIIHHII", CONTROL_ID, 0, SAFE_STOCK_ICON, 0x15AF, 0x014F, FN_KEY, 5, 7)
+        )
+        info_copy = plan.alloc(bytes(info_raw), name="fn_strip_info")
 
-    for i, addr in enumerate((0x103CB068, 0x103CB494)):
-        patch_raw(addr, f"name_lit_{i}", struct.pack("<I", names_copy))
-    patch_raw(0x103CAE84, "name_cnt_0", bytes.fromhex("2e21"))
-    patch_raw(0x103CB148, "name_cnt_1", bytes.fromhex("2e26"))
-    for i, addr in enumerate((0x103CB484, 0x103CB8D4, 0x103D1D58)):
-        patch_raw(addr, f"info_lit_{i}", struct.pack("<I", info_copy))
-    patch_raw(0x103D1D54, "step_lit_0", struct.pack("<I", steps_copy))
-    for i, addr in enumerate((0x103CB310, 0x103D1C8C, 0x103D1D06)):
-        patch_raw(addr, f"row_cnt_{i}", bytes.fromhex("2a21"))
+        steps_raw = bytearray(plan.image.read(STEPS_ADDR, ROWS * 6))
+        # Patch row 40 down-step from +2 to +1, then append row 41 (-1, +2).
+        struct.pack_into("<h", steps_raw, (ROWS - 1) * 6 + 4, 1)
+        steps_raw.extend(struct.pack("<Hhh", CONTROL_ID, -1, 2))
+        steps_copy = plan.alloc(bytes(steps_raw), name="fn_strip_steps")
+
+        # Apply literal & count patches for page 0x150 (42 rows, 46 name entries).
+
+        def patch_raw(addr: int, name: str, data: bytes) -> None:
+            exp = bytes.fromhex(SITES[addr])
+            plan.edit(addr, data, f"fn_strip_{name}", expected=exp, is_code=False)
+            sites_va[name] = addr
+
+        for i, addr in enumerate((0x103CB068, 0x103CB494)):
+            patch_raw(addr, f"name_lit_{i}", struct.pack("<I", names_copy))
+        patch_raw(0x103CAE84, "name_cnt_0", bytes.fromhex("2e21"))
+        patch_raw(0x103CB148, "name_cnt_1", bytes.fromhex("2e26"))
+        for i, addr in enumerate((0x103CB484, 0x103CB8D4, 0x103D1D58)):
+            patch_raw(addr, f"info_lit_{i}", struct.pack("<I", info_copy))
+        patch_raw(0x103D1D54, "step_lit_0", struct.pack("<I", steps_copy))
+        for i, addr in enumerate((0x103CB310, 0x103D1C8C, 0x103D1D06)):
+            patch_raw(addr, f"row_cnt_{i}", bytes.fromhex("2a21"))
 
     # Helper to emit a Thumb trampoline at tail and branch from ROM site.
     def hook(site: int, name: str, asm: str) -> int:
@@ -344,88 +351,89 @@ def install_fn_strip(
         sites_va[name] = at
         return at
 
-    # --- Custom Controls f2 hooks ---
-    hook(
-        0x103CB758,
-        "fn_tail",
-        f"""
-        push {{r0-r3, r12, lr}};
-        {constant('r0', state_va)}
-        {_aligned_call(invoke(fns['fn_strip_is_assigned']))}
-        pop {{r0-r3, r12, lr}};
-        cmp r0, #1;
-        beq ft_skip;
-        mov r1, r4;
-        mov r0, r6;
-        {invoke(FOCUS_CTRL_FN)}
-    ft_skip:
-        {constant('r12', 0x103CB764 | 1)}
-        bx r12;
-        """,
-    )
+    if not extension_menu:
+        # --- Custom Controls f2 hooks ---
+        hook(
+            0x103CB758,
+            "fn_tail",
+            f"""
+            push {{r0-r3, r12, lr}};
+            {constant('r0', state_va)}
+            {_aligned_call(invoke(fns['fn_strip_is_assigned']))}
+            pop {{r0-r3, r12, lr}};
+            cmp r0, #1;
+            beq ft_skip;
+            mov r1, r4;
+            mov r0, r6;
+            {invoke(FOCUS_CTRL_FN)}
+        ft_skip:
+            {constant('r12', 0x103CB764 | 1)}
+            bx r12;
+            """,
+        )
 
-    hook(
-        0x103CB192,
-        "overview_icon",
-        f"""
-        ldr r1, [r5, #0x24];
-        cmp r1, #1;
-        beq oi_eq1;
-        ldrh r1, [r5, #0x10];
-        cmp r1, #2;
-        beq oi_eq2;
-        {constant('r12', 0x103CB19E | 1)}
-        bx r12;
-    oi_eq1:
-        {constant('r12', 0x103CB216 | 1)}
-        bx r12;
-    oi_eq2:
-        {constant('r12', 0x103CB21E | 1)}
-        bx r12;
-        """,
-    )
+        hook(
+            0x103CB192,
+            "overview_icon",
+            f"""
+            ldr r1, [r5, #0x24];
+            cmp r1, #1;
+            beq oi_eq1;
+            ldrh r1, [r5, #0x10];
+            cmp r1, #2;
+            beq oi_eq2;
+            {constant('r12', 0x103CB19E | 1)}
+            bx r12;
+        oi_eq1:
+            {constant('r12', 0x103CB216 | 1)}
+            bx r12;
+        oi_eq2:
+            {constant('r12', 0x103CB21E | 1)}
+            bx r12;
+            """,
+        )
 
-    hook(
-        0x103CAE08,
-        "overview_name",
-        f"""
-        push {{r0-r3, r12, lr}};
-        ldrh r0, [r7, #0xe];
-        {constant('r1', FN_KEY)}
-        cmp r0, r1;
-        bne on_stock;
-        {constant('r0', state_va)}
-        {_aligned_call(invoke(fns['fn_strip_is_assigned']))}
-        cmp r0, #1;
-        bne on_stock;
-        pop {{r0-r3, r12, lr}};
-        movs r0, #{PSEUDO_CODE};
-        b on_done;
-    on_stock:
-        pop {{r0-r3, r12, lr}};
-    on_done:
-        str r0, [sp, #0x10];
-        movs r1, #4;
-        add r2, sp, #0x10;
-        mov r0, r6;
-        {constant('r12', 0x103CAE10 | 1)}
-        bx r12;
-        """,
-    )
+        hook(
+            0x103CAE08,
+            "overview_name",
+            f"""
+            push {{r0-r3, r12, lr}};
+            ldrh r0, [r7, #0xe];
+            {constant('r1', FN_KEY)}
+            cmp r0, r1;
+            bne on_stock;
+            {constant('r0', state_va)}
+            {_aligned_call(invoke(fns['fn_strip_is_assigned']))}
+            cmp r0, #1;
+            bne on_stock;
+            pop {{r0-r3, r12, lr}};
+            movs r0, #{PSEUDO_CODE};
+            b on_done;
+        on_stock:
+            pop {{r0-r3, r12, lr}};
+        on_done:
+            str r0, [sp, #0x10];
+            movs r1, #4;
+            add r2, sp, #0x10;
+            mov r0, r6;
+            {constant('r12', 0x103CAE10 | 1)}
+            bx r12;
+            """,
+        )
 
-    hook(
-        0x103CAE68,
-        "overview_name_set",
-        f"""
-        ldr r1, [r4, #0xc];
-        movw r0, #0x83f;
-        {invoke(FIND_CONTROL)}
-        mov r1, sl;
-        {invoke(BIND_FN)}
-        {constant('r12', 0x103CAE78 | 1)}
-        bx r12;
-        """,
-    )
+        hook(
+            0x103CAE68,
+            "overview_name_set",
+            f"""
+            ldr r1, [r4, #0xc];
+            movw r0, #0x83f;
+            {invoke(FIND_CONTROL)}
+            mov r1, sl;
+            {invoke(BIND_FN)}
+            {constant('r12', 0x103CAE78 | 1)}
+            bx r12;
+            """,
+        )
 
     # --- Fn binding scan, dial map & action filter ---
     hook(
@@ -434,11 +442,15 @@ def install_fn_strip(
         f"""
         ldrb.w r0, [sl, #0x38];
         cmp r0, #0;
+        beq bs_check;
+        cmp r0, #{BIND_MODE};
         bne bs_ok;
+    bs_check:
         push {{r0-r3, r12, lr}};
         {constant('r0', state_va)}
         ldrh.w r1, [sl, #0x2c];
         {_aligned_call(invoke(fns['fn_strip_bind_mode']))}
+        strb.w r0, [sl, #0x38];
         cmp r0, #0;
         beq bs_miss;
         pop {{r0-r3, r12, lr}};
@@ -460,6 +472,17 @@ def install_fn_strip(
         0x103036FC,
         "dial_map",
         f"""
+        push {{r0-r3,r12,lr}};
+        mov r1,r0;
+        movs r2,#9;
+        {constant('r0', state_va)}
+        {_aligned_call(invoke(fns['fn_native_action']))}
+        cmp r0,#1;
+        pop {{r0-r3,r12,lr}};
+        bne dm_pass;
+        movs r0,#1;
+        bx lr;
+    dm_pass:
         cmp r0, #0x35;
         beq dm_35;
         bgt dm_gt35;
@@ -491,7 +514,7 @@ def install_fn_strip(
         mov r2, r0;
         mov r1, r4;
         {constant('r0', state_va)}
-        {_aligned_call(invoke(fns['fn_strip_dial_filter']))}
+        {_aligned_call(invoke(fns['fn_native_action']))}
         cmp r0, #1;
         pop {{r0-r3, r12, lr}};
         bne af_stock;
@@ -536,6 +559,15 @@ def install_fn_strip(
         0x1053148E,
         "ui_notify",
         f"""
+        cmp r0, #{UI_MODE};
+        bne notify_stock;
+        {constant('r1', UI_MODES_STATE)}
+        strb r0,[r1,#2];
+        {constant('r0', 0xC258167C)}
+        movs r1,#0x20;
+        {constant('r12', 0x1041F3E7)}
+        bx r12;
+    notify_stock:
         push.w {{r4-r8, lr}};
         {constant('r6', UI_MODES_STATE)}
         mov r4, r0;
@@ -558,6 +590,7 @@ def install_fn_strip(
         movw r0, #0x1a0b;
         movs r1, #{STRIP_1A0B};
         {invoke(UI_SET_PROP)}
+        movs r7,#0;
         {constant('r12', 0x105317A0 | 1)}
         bx r12;
     u1a_stock:
@@ -576,7 +609,10 @@ def install_fn_strip(
         {invoke(STRIP_GET_PROP)}
         cmp r0, #{STRIP_1A0B};
         bne sm_stock;
+        {constant('r1', STRIP_STATE)}
         movs r0, #{STRIP_TYPE};
+        strb r0,[r1,#1];
+        movs r0,#1;
         pop.w {{r4-r8, pc}};
     sm_stock:
         {constant('r12', 0x1030D6DC | 1)}
@@ -662,9 +698,11 @@ def install_fn_strip(
         bx r12;
     sst_ours:
         movw r8, #0x100;
-        movs r0, #0;
+        movw r0, #0x22c;
         mov r1, r8;
         {invoke(STRIP_CREATE_TITLE)}
+        {constant('r0',state_va)}
+        {_aligned_call(invoke(fns['fn_caption_widget']))}
         {constant('r12', 0x10309436 | 1)}
         bx r12;
         """,
@@ -691,6 +729,12 @@ def install_fn_strip(
         0x10309740,
         "strip_dial_act",
         f"""
+        {constant('r1',STRIP_STATE)}
+        ldrb r1,[r1,#1];
+        cmp r1,#{STRIP_TYPE};
+        bne sd_stock;
+        bx lr;
+    sd_stock:
         push.w {{r0, r4-r11, lr}};
         {constant('r2', STRIP_DLIST)}
         sub sp, #8;
@@ -710,7 +754,14 @@ def install_fn_strip(
         bne stu_stock;
         {constant('r0', state_va)}
         mov r1, r5;
-        {_aligned_call(invoke(fns['fn_strip_tick']))}
+        {_aligned_call(invoke(fns['fn_native_tick']))}
+        cmp r0,#0;
+        beq stu_done;
+        {constant('r0',state_va)}
+        {_aligned_call(invoke(fns['fn_caption_widget']))}
+        {constant('r12',0x10309D10 | 1)}
+        bx r12;
+    stu_done:
         {constant('r12', 0x10309D96 | 1)}
         bx r12;
     stu_stock:
@@ -780,7 +831,7 @@ def install_fn_strip(
         name="fn_strip_init",
     )
 
-    if plan.card:
+    if plan.card and not extension_menu:
         plan.on_load(init_va)
         # Update page 0x150 RAM metadata row count (41 -> 42) and info array in RAM only.
         old_meta = plan.image.read(0x120FF458, 24)

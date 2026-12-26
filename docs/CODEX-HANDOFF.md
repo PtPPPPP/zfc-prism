@@ -1,6 +1,14 @@
-# Nikon Z fc C 1.81 · Batch 1 离线通过，未装卡
+# Nikon Z fc C 1.81 · Fn 照片快调离线集成，未装卡
 
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。最近一次记录的实体卡版本为 M16。
+
+## 2026-12-26 · 照片 Fn 与双拨盘
+
+- 从 `20c7313` 合入 Codex 后端 `fc4f8cc` 和 Antigravity 条带 `7bdbe63`。见 [功能与证据范围](FN-LUT.md) 和 [第三方许可](../THIRD_PARTY_NOTICES.md)。后续由 Antigravity 规划，Codex 执行、验证、交接和推送。
+- 通过「扩展功能 → 照片色彩 → Fn 风格快调」分配。保留原厂 f2，不启用未验证的 15 个 f2 窗口。新增 15 个事件及条带窗口，合计 67 处编辑、606 处尾部重定位。条带空间由 608 B 修正为 832 B。
+- `/usr/bin/python3 tools/fast_gate.py fn-lut` 通过。71 项通过，0 跳过。三次 QEMU 冷启动、7 场景、11 张菜单截图，WL.LOG 以 S=01 开头，unmodeled=0，copy_reject=0。
+- 同一份 `outputs/phase4/fn-lut/WL.PAT` 471,968 B，SHA-256 `895da457545adb892904e3216885f50c1d60ff9840bfc5f2e77b04c79d809375`。不装卡。
+- 仿真用合成表、注入的 State 9 与按住位。第二次启动模拟保留 Fn 属性 0，第三次保留默认 0x22 检查原厂优先。Unicorn 的主图完成记录由夹具注入。原生事件到条带的完整链路、LCD/EVF 像素、实体按键与真机连拍时序尚未验收。
 
 ## 2026-12-23 · 拍摄选项
 

@@ -280,3 +280,53 @@ def test_two_different_save_failures(r, stock):
     assert r.submit(3, 16, 3) == 1
     assert r.finish()[2:] == (16, 3, 0, 3)
     assert Recipe(stock, r.files).boot()[2:] == (1, 1, 0, 0)
+
+
+def test_installed_strip_and_native_windows(r, stock):
+    """Run actual relocated strip, dispatcher and recipe worker in one address space."""
+    from zfc_prism.loader import fn_strip
+    from zfc_prism.wlcp import unpack_wlcp, relocate, LINK_BASE
+    dev = r.info["fn_strip"]
+    state = BASE + dev["state"]
+    assert r.get(r.ctx+316) == state
+    path = r.get(r.ctx+324)
+    assert path >= state+832
+    assert r.mem(path,len(fn_strip.CFG_PATH)) == fn_strip.CFG_PATH
+    assert struct.unpack("<4I",r.mem(state,16)) == (
+        r.ctx, r.fn["fn_snapshot"], r.fn["fn_submit"], r.fn["fn_label"])
+    r.uc.mem_map(0xc2000000,0x20000)
+    patch = unpack_wlcp((OUT/"WL.PAT").read_bytes())
+    native = {e.address:e for e in patch.edits if e.address in fn_strip.SITES}
+    assert len(native)==15 and not any(0x103c0000<=a<0x103e0000 for a in native)
+    for addr,e in native.items():
+        assert e.expected.hex()==fn_strip.SITES[addr]
+        r.write(addr,relocate(e.replacement,e.relocs,BASE-LINK_BASE))
+
+    def call(name,*args):
+        return r.run(BASE + dev["functions"][name],dict(enumerate((state,*args))))
+
+    assert call("fn_strip_open")==0
+    assert r.call("fn_menu",r.ctx,4,0)==1
+    assert r.finish()[5]==0 and r.files["FNCFG.BIN"][8]==1
+    assert r.run(0x10080914,{0:0x19})==0x18
+    r.write(0xc182c859,b"\x19")
+    assert call("fn_strip_open")==1
+    r.io.clear()
+    assert r.run(0x103036fc,{0:0x47,1:1})==1
+    assert r.get(state+84)==1
+    assert call("fn_native_tick",RAM+512)==1
+    assert r.mem(RAM+512+30,1)==b"\1"
+    assert r.run(0x103036fc,{0:0x48,1:1})==1
+    assert r.get(state+88)==1
+    assert call("fn_strip_exit")==1 and call("fn_strip_exit")==0
+    assert not r.io and r.get(state+112)==1
+    assert r.finish()[2:]==(1,1,0,0)
+    assert call("fn_strip_open")==1
+    assert r.run(0x103036fc,{0:0x47,1:1})==1
+    # Physical S1 is passed to stock after cancelling. Never use it as sub-CW.
+    assert r.run(0x103036fc,{0:0x53,1:1})==0x53
+    assert call("fn_strip_exit")==0 and r.get(state+112)==1
+    assert r.mem(path,len(fn_strip.CFG_PATH))==fn_strip.CFG_PATH
+    assert r.call("fn_menu",r.ctx,4,0)==1
+    assert r.finish()[5]==0 and r.files["FNCFG.BIN"][8]==0
+    assert call("fn_strip_open")==0

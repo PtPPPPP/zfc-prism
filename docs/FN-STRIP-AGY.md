@@ -1,5 +1,7 @@
 # Photo LUT Fn + Dual-Dial Quick-Adjust Strip (`agy/dev`)
 
+> Historical component report at `7bdbe63`. See [the integrated Fn build](FN-LUT.md) for current behavior. Only 15 non-f2 windows are enabled. The integrated allocator reserves 832 bytes. The original 608-byte allocation was too small for the 808-byte state. Standalone callback stubs and the upstream hook inventory do not establish camera behavior.
+
 SPDX-License-Identifier: `LicenseRef-Wonder-Lantern-Community`
 
 Offline implementation and verification of **Nikon Z fc C 1.81「照片 Fn＋双拨盘风格快调」** on branch `agy/dev` (baseline `20c7313`, keeping M16 and Batch 1 untouched). Built against the agreed callback contract using mock stubs so it integrates cleanly with Codex's backend without blocking on backend changes.

@@ -212,7 +212,8 @@ def install_menu_framework(
 
     # Build per-page geometries & custom layouts matching Z fc C 1.81 / Z30 menu framework.
     root_geom = _make_geom(plan, "menu_root", visible=rows, label_x1=398, val_x0=408)
-    lut_rows = 5 if fx else 3
+    recipe = "fn_fx_load" in menu_symbols
+    lut_rows = 6 if recipe else 5 if fx else 3
     lut_geom = _make_geom(plan, "menu_lut", visible=lut_rows, label_x1=398, val_x0=408)
     status_geom = _make_geom(plan, "menu_status", visible=5, label_x1=398, val_x0=408)
     pick_geom = _make_geom(plan, "menu_pick", visible=8, label_x1=620, val_x0=630)
@@ -237,6 +238,20 @@ def install_menu_framework(
 
     # Language-paired control tables (flags 0x1209 ASCII / 0x3009 UTF-16, +12=0, +20=value_slot).
     lut_ids = (0x23F6, 0x242A, 0x23F7, 0x242B, 0x23F8) if fx else ml.LUT_IDS
+    if recipe:
+        # Scan the stock scatter-initialized page objects and 28-byte controls.
+        def word(va):
+            offset = scat_src + va - 0xC1800000 if va >= 0xC1800000 else va - im.base
+            return struct.unpack_from("<I", im.data, offset)[0]
+        ids = []
+        for idx in range(942):
+            meta = word(ml.PAGE0_BASE + 44*idx + 40)
+            if 0xC1800000 <= meta < 0xC18F8E50:
+                ctrls, count = word(meta+12), word(meta+20) & 0xffff
+                if 0x10020000 <= ctrls <= 0x12000000 and count < 512:
+                    ids.extend(word(ctrls+28*j+24) for j in range(count))
+        assert len(ids) == 3845 and max(ids) < 0x244F
+        lut_ids += (0x244F,)
     root_c_a = _make_controls(plan, "root_ca", root_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
     root_c_u = _make_controls(plan, "root_cu", root_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x3009)
     lut_c_a = _make_controls(plan, "lut_ca", lut_ids, ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, 0x1209)
@@ -434,6 +449,9 @@ def install_menu_framework(
             meta = _make_page_meta(plan, f"capture_m{i}", leaf_flags, geom, layout, ctrls,
                                    events, 0x70007, ext_extra)
             plan.put(menu_box + PAGE_OFFSET + 44 + i*4, struct.pack("<I", meta))
+    if recipe:
+        assert len(str_ptrs) == 173
+        str_ptrs.extend((plan.alloc(b"Fn style dial\0"), plan.alloc("Fn 风格快调\0".encode("utf-16le"))))
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address

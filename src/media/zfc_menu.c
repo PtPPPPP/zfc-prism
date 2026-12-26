@@ -676,6 +676,12 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         U np3_cur = m->np3_box_ptr ? RD(m->np3_box_ptr + NP3_OFF_SLOT) : 0u;
         if (!np3_cur) put_pair(m, m->value_slots[3], S_OFF, zh);
         else { fx_fmt_np3_label(m, np3_cur, m->text_buf); put_ascii_p(m->value_slots[3], PTR(m->text_buf)); m->val_wide_mask &= (uint8_t)~(1u << 3); }
+#ifdef FN_RECIPE
+        struct recipe *rec=RECIPE(m);
+        put_pair(m,m->label_slots[5],173,zh);
+        U assigned=((U(*)(U))(uintptr_t)(rec->assigned|1u))(rec->strip);
+        put_pair(m,m->value_slots[5],assigned ? S_ON : S_OFF,zh);
+#endif
         put_pair(m, m->label_slots[4], S_EXPORT, zh);
         if (m->export_done) put_pair(m, m->value_slots[4], S_DONE, zh);
         else put_ascii_auto(m->value_slots[4], (const char *)(uintptr_t)str_ptr(m, S_DASH), zh);
@@ -1146,6 +1152,11 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
             m->export_done = 1u;
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 2u);
+#ifdef FN_RECIPE
+        } else if(row==5u) {
+            recipe_action(RECIPE(m),CHANGE_ASSIGN,0);
+            open_ext_page(m,PHOTO_LUT_PAGE,m->lut_page,0x244f);
+#endif
         }
 #else
         if (row == 0u) {

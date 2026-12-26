@@ -28,7 +28,7 @@ PROFILES = {
     },
     "fn-lut": {
         "build": ["/usr/bin/python3", "tools/build_fn_lut.py"],
-        "pytest": ["tests/test_fn_recipe.py", "tests/test_batch1.py", "tests/test_m16.py", "tests/test_m15.py"],
+        "pytest": ["tests/test_fn_recipe.py", "tests/test_fn_strip.py", "tests/test_batch1.py", "tests/test_m16.py", "tests/test_m15.py"],
         "qemu": ["/usr/bin/python3", "tools/verify_fn_lut_qemu.py"],
         "static_json": "outputs/phase4/fn-lut/static.json",
         "qemu_json": "outputs/phase4/fn-lut/qemu.json",
@@ -130,7 +130,14 @@ def main() -> int:
     }
     if not args.skip_qemu and (ROOT / prof["qemu_json"]).exists():
         q = json.loads((ROOT / prof["qemu_json"]).read_text())
-        if args.target == "batch1":
+        if args.target == "fn-lut":
+            assert q["fn_strip_tested"] and q["recipe_switch"] and q["bad_candidate_preserved"]
+            assert q["unmodeled"] == q["copy_reject"] == 0
+            assert q["missing_fallback"] and q["stock_override"]
+            out.update(fn_inputs=q["fn_inputs"], fn_property_restore=q["fn_property_restore"],
+                       native_fn_events_verified=q["native_fn_events_verified"],
+                       lcd_evf_pixels_verified=q["lcd_evf_pixels_verified"])
+        if args.target in ("batch1", "fn-lut"):
             assert q["passed"] and q["sha256"] == static_info["sha256"]
             assert q["bytes"] == static_info["bytes"] and q["cold_restore"]
             out.update(unmodeled=q["unmodeled"], copy_reject=q["copy_reject"])

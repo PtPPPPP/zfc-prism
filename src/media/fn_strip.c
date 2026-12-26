@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community */
-/* Adapted from WonderLantern/wonder-lantern-z30 (697a78a)
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * Adapted from WonderLantern/wonder-lantern-z30 (697a78a)
  * src/z30_extensions/features/photo/{fn_zebra,fn_lut_strip}.py
  * for Nikon Z fc C 1.81 (single Fn button, Photo LUT quick-adjust strip).
  *
@@ -288,6 +289,7 @@ uint32_t fn_strip_open(struct fn_strip_state *s) {
     s->cand_slot = s->valid_slots[s->main_idx];
     s->cand_str = s->orig_str;
     s->saved_str = s->orig_str;
+    s->reserved=s->main_idx | (s->cand_str<<8);
     s->active = 1u;
     rebuild_strip_desc(s);
     return 1u;
@@ -572,6 +574,7 @@ void fn_strip_cancel(struct fn_strip_state *s, uint32_t reason) {
 }
 
 uint32_t fn_strip_exit(struct fn_strip_state *s) {
+    if(!s->active && !s->overlay_visible) return 0;
     /* LCD<->EVF teardown while Fn stays physically held: keep candidate, no submit. */
     if (s->active && !s->cancelled && !s->submitted &&
         is_photo_mode(s) && is_fn_held(s)) {
@@ -609,4 +612,60 @@ uint32_t fn_strip_exit(struct fn_strip_state *s) {
     s->pending_sub_dir = 0;
     clear_overlay(s);
     return did_submit;
+}
+
+/* Native events are distinct from the internal filter enums. The C 1.81
+ * 0x1030d758 predicate separates the two rear directions in each group.
+ * S1 always passes through to stock after cancelling the candidate. */
+uint32_t fn_native_action(struct fn_strip_state *s,uint32_t raw,uint32_t state) {
+    if(!s->active) return 0;
+    if(!is_photo_mode(s) || raw==FN_STRIP_ACT_S1_STOCK) {
+        fn_strip_cancel(s,raw==FN_STRIP_ACT_S1_STOCK ? FN_STRIP_CANCEL_HALF : FN_STRIP_CANCEL_ABORT);
+        return 0;
+    }
+    if(state!=9 || rd8(s->strip_state_addr+1)!=FN_STRIP_TYPE) return 0;
+    uint32_t d=raw-0x46u;
+    if(d>3) d=raw-0x82u;
+    if(d>3) d=raw-0x89u;
+    if(d>3) d=raw-0x98u;
+    if(d>3) d=raw-0x9cu;
+    if(d>3) return 0;
+    uint32_t action=d<2 ? FN_STRIP_ACT_MAIN_CCW - d :
+                    FN_STRIP_ACT_SUB_CW + (d-2);
+    return fn_strip_dial_filter(s,action,state);
+}
+
+/* Native tick ABI (0x10309cc0), distinct from the simple test/UI poll.
+ * At most one row transition per frame. Never pass an index as a pointer. */
+uint32_t fn_native_tick(struct fn_strip_state *s, uint32_t *info) {
+    if(!fn_strip_tick(s,0) || !info) return 0;
+    uint32_t sub=!s->pending_main_dir;
+    if(sub && !s->pending_sub_dir) return 0;
+    uint8_t *b=(uint8_t *)info;
+    uint32_t index=sub?s->cand_str:s->main_idx;
+    info[0]=sub?0:(uint32_t)s->pending_main_dir;
+    info[1]=sub?(uint32_t)s->pending_sub_dir:0;
+    b[8]=sub+1;
+    b[0x1c]=(s->reserved>>(sub*8))&255;
+    b[0x1e]=index;
+    b[0x20]=sub?4:s->valid_count;
+    if(sub) s->pending_sub_dir=0;
+    else s->pending_main_dir=0;
+    s->reserved=(s->reserved&~(255u<<(sub*8)))|(index<<(sub*8));
+    return index!=b[0x1c];
+}
+
+void fn_caption_widget(struct fn_strip_state *s) {
+    uint32_t enc=0;
+    fn_strip_format_caption(s,0,s->utf16_buf,&enc);
+    uint32_t slot=279, style=enc?59:101;
+    uint32_t write=enc?0x1044cf1f:0x1044cec3;
+    ((void (*)(void *,uint32_t,uint32_t))(uintptr_t)write)(s->utf16_buf,slot,style);
+    if(enc && rd32(0xc20143a8+59*16)==0x02642413) wr8(0xc20143a8+59*16,2);
+    uint32_t w=((uint32_t (*)(uint32_t,uint32_t))0x1044c1d5)(0x100,0xc2019650);
+    if(w) {
+        typedef void (*widget_set)(uint32_t,uint32_t,uint32_t);
+        ((widget_set)0x1044c687)(w,0,0);
+        ((widget_set)0x1044c687)(w,slot,2);
+    }
 }

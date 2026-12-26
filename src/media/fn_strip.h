@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community */
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors */
 /* Adapted from WonderLantern/wonder-lantern-z30 (697a78a)
  * src/z30_extensions/features/photo/{fn_zebra,fn_lut_strip}.py
  * for Nikon Z fc C 1.81 (single Fn button, Photo LUT quick-adjust strip).
@@ -161,6 +162,7 @@ struct fn_strip_state {
     uint16_t utf16_buf[32];
 };
 
+_Static_assert(sizeof(struct fn_strip_state) <= 832, "installer allocation");
 _Static_assert(offsetof(struct fn_strip_state, ctx) == 0x00, "ctx offset");
 _Static_assert(offsetof(struct fn_strip_state, fn_snapshot) == 0x04, "fn_snapshot offset");
 _Static_assert(offsetof(struct fn_strip_state, fn_submit) == 0x08, "fn_submit offset");

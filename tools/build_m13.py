@@ -107,6 +107,10 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
         defines=("CAPTURE_OPTIONS",) + extra if capture else (),
     )
 
+    if recipe:
+        from zfc_prism.loader import fn_strip
+        strip_kernel, strip_symbols = fn_strip.compile_fn_strip_kernel()
+
     def feature(plan):
         installed = install_m13(
             plan,
@@ -125,6 +129,17 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
         if capture:
             from zfc_prism.loader.capture_options import install
             install(plan, installed["menu"])
+        if recipe:
+            r = plan.features["fn_recipe"]
+            assert len(plan.edits) == 52
+            strip = fn_strip.install_fn_strip(
+                plan, ctx=r["ctx"], snapshot=r["fn_snapshot"], submit=r["fn_submit"],
+                label=r["fn_label"], kernel=strip_kernel, symbols=strip_symbols, extension_menu=True)
+            f = strip["functions"]
+            import struct
+            plan.put(r["ctx"] + 316, struct.pack("<8I", strip["state"], f["fn_strip_init"],
+                     strip["cfg_path"], f["fn_strip_cfg_encode"], f["fn_strip_cfg_decode"],
+                     f["fn_strip_menu_select"], f["fn_strip_menu_clear"], f["fn_strip_is_assigned"]))
 
     blob, _ = build_card_patch(stock, features=[feature])
     patch = unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
@@ -191,21 +206,29 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             expected.update(cap_sites)
             info["capture"] = {k: v - LINK_BASE for k, v in plan.features["capture"].items()}
             info["capture"]["cpu"] = m13_m["menu"]["funcs"]["capture_tick"] - menu_symbols["capture_tick"] - LINK_BASE
+            if recipe:
+                native = {a for a in fn_strip.SITES if not 0x103C0000 <= a < 0x103E0000}
+                assert len(expected)==52 and len(native)==15 and expected.isdisjoint(native)
+                expected.update(native)
             assert len(patch.edits) == len(expected)
         assert {e.address for e in patch.edits} == expected
         info["sound"] = {k: v-LINK_BASE for k, v in plan.features["sound"].items()}
     if recipe:
         edits = sorted(patch.edits, key=lambda e: e.address)
-        assert len(edits) == 52
+        assert len(edits) == 67
         for a, b in zip(edits, edits[1:]):
             assert a.address + len(a.replacement) <= b.address
         info["fn_recipe"] = {k: v - LINK_BASE for k, v in plan.features["fn_recipe"].items()}
         info["fn_recipe"]["m11_init"] = m13_m["m11_funcs"]["m11_init"] - LINK_BASE
         info["fn_recipe"]["fn_fx_load"] = m13_m["menu"]["funcs"]["fn_fx_load"] - LINK_BASE
         info["fn_recipe"]["lv_init"] = m13_m["lv_lut"]["lv_init"] - LINK_BASE
-        info["backend_only"] = True
+        strip = plan.features["fn_strip"]
+        info["fn_strip"] = dict(state=strip["state"]-LINK_BASE,
+                                 functions={k:v-LINK_BASE for k,v in strip["functions"].items()},
+                                 sites=strip["sites"])
+        info["backend_only"] = False
     (out / "static.json").write_text(json.dumps(info, indent=2) + "\n")
-    (out / ("FnLutBackend.wlcp" if recipe else "Batch1.wlcp" if capture else "M16.wlcp" if fx else "M15.wlcp" if view else "M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
+    (out / ("FnLut.wlcp" if recipe else "Batch1.wlcp" if capture else "M16.wlcp" if fx else "M15.wlcp" if view else "M14.wlcp" if sound else "M13.wlcp")).write_bytes(blob)
     (out / "WL.PAT").write_bytes(blob)
     return blob, plan, feature
 

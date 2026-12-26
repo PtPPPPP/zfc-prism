@@ -110,6 +110,12 @@ U fn_submit(struct recipe *r,U gen,U slot,U strength) {
 U fn_menu(struct recipe *r,U kind,U value) {
     if(!__atomic_load_n(&r->ready,__ATOMIC_ACQUIRE) || !try_enter(&r->gate)) return 2;
     U slot=r->s->active_slot, strength=r->fx->lut_strength, lv=r->s->lv_enable, pc=r->fx->np3_slot;
+    if(kind==CHANGE_ASSIGN) {
+        if(r->status==1 || r->writing) return kick(r,2);
+        r->assign_request=1;
+        r->status=1;
+        return kick(r,1);
+    }
     if(kind==CHANGE_SLOT) slot=value;
     else if(kind==CHANGE_STRENGTH) strength=(strength+1)&3u;
     else if(kind==CHANGE_LV) lv^=1;
@@ -142,6 +148,19 @@ void fn_worker(struct recipe *r) {
     U bank=s->m9_lut, hash=RD(x+180);
     int replace=r->slot!=s->active_slot, preview=replace || r->lv!=s->lv_enable;
     if(!wait_enter(&s->locked)) goto done;
+    if(r->assign_request) {
+        r->assign_request=0;
+        U action=CALL(r->assigned,r->strip) ? r->clear : r->select;
+        CALL(action,r->strip);
+        FN2(r->encode)(r->strip,PTR(s->cfg_wire));
+        result=3;
+        if(write_cfg_file(r->strip_path,PTR(s->cfg_wire),32) &&
+           read_exact(r->strip_path,PTR(s->cfg_readback),32)) {
+            result=r->undo ? 3 : 0;
+            for(U i=0;i<8;i++) if(s->cfg_wire[i]!=s->cfg_readback[i]) result=3;
+        }
+        goto unlock;
+    }
     if(replace && r->slot) {
         if(!r->standby && s->active_slot) {
             U addr=FN2(0x1020da74)(1920u*1024+64,0);
@@ -195,6 +214,9 @@ void fn_boot(struct recipe *r) {
     struct m11_box *s=r->s;
     U x=s->m9_arena_ptr;
     FN4(r->publish)(x,s->active_slot ? s->m9_lut : 0,r->fx->lut_strength,RD(x+180));
+    CALL0(r->strip_init);
+    if(read_exact(r->strip_path,PTR(s->cfg_readback),32))
+        FN2(r->decode)(r->strip,PTR(s->cfg_readback));
     U *task=r->task,*c=r->config;
     c[0]=1; c[1]=40; c[2]=8192; c[4]=0x2d43465a; c[5]=0x4e46;
     FN2(0x10198aac)(PTR(task+8),PTR(c+4));
