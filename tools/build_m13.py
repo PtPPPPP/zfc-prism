@@ -23,15 +23,18 @@ from zfc_prism.wlcp import CHECK_BASES, LINK_BASE, relocate, unpack_wlcp
 
 OUT = ROOT / "outputs/phase4/m13"
 FIRMWARE = ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi"
+QEMU_TELEMETRY = ROOT.parent / "zfc-qemu/.local/verify-telemetry/eg1985_018100_telemetry.bi"
 RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
 
 
-def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False):
-    out.mkdir(exist_ok=True, parents=True)
-    stock = FIRMWARE.read_bytes()
-    assert sha256(stock).hexdigest() == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
-    resident = (ROOT / "outputs/resident/EG198581.BIN").read_bytes()
-    assert verify_build(resident, dict(size=len(stock), sha256=RESIDENT_SHA)).passed
+def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False, feature_only=False):
+    if not feature_only:
+        out.mkdir(exist_ok=True, parents=True)
+        stock = FIRMWARE.read_bytes()
+        assert sha256(stock).hexdigest() == "cd47efc126ce5e4ce98fe95bcfe30089a07e86d7f256a4eb0df2f6bc6e9233e3"
+        image = QEMU_TELEMETRY if recipe and QEMU_TELEMETRY.exists() else ROOT / "outputs/resident/EG198581.BIN"
+        resident = image.read_bytes()
+        assert verify_build(resident, dict(size=len(stock), sha256=RESIDENT_SHA)).passed
 
     media_dir = ROOT / "src/media"
     m9_syms = ("m9_init", "m9_done", "m9_bind", "m9_start", "m9_export")
@@ -140,6 +143,9 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             plan.put(r["ctx"] + 316, struct.pack("<8I", strip["state"], f["fn_strip_init"],
                      strip["cfg_path"], f["fn_strip_cfg_encode"], f["fn_strip_cfg_decode"],
                      f["fn_strip_menu_select"], f["fn_strip_menu_clear"], f["fn_strip_is_assigned"]))
+
+    if feature_only:
+        return feature
 
     blob, _ = build_card_patch(stock, features=[feature])
     patch = unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)

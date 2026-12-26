@@ -283,7 +283,7 @@ def run_arm_fx(
     return bytes(uc.mem_read(oy_addr, W * H)), bytes(uc.mem_read(ouv_addr, W * H)), xmp_text
 
 
-def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path | None) -> tuple[dict, np.ndarray]:
+def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path | None, *, caller=0x100C9C9A + 5) -> tuple[dict, np.ndarray]:
     """Run real compiled cloud_np3.c MIPU hook + stock restore audit."""
     stubs = (0x1011D39C, 0x1011D44C, 0x1011D63A, 0x1011D7AC, 0x1011D8FA, 0x1045D964, 0x1045D970)
     uc = _make_uc(np3_bin, stubs)
@@ -336,6 +336,12 @@ def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path
     stock_cmat = RAM_BASE + 0x2400
     uc.mem_write(stock_cmat, struct.pack("<10h", 1024, 0, 0, 0, 1024, 0, 0, 0, 1024, 7))
     uc.mem_write(desc + 0x54, struct.pack("<I", stock_cmat))
+    tn_ptrs, tn_data = RAM_BASE + 0x3600, RAM_BASE + 0x3700
+    tone_stock = tuple(range(206))
+    for i in range(6):
+        uc.mem_write(tn_data + i * 412, struct.pack("<206H", *tone_stock))
+        uc.mem_write(tn_ptrs + i * 4, struct.pack("<I", tn_data + i * 412))
+    uc.mem_write(desc + 0x5C, struct.pack("<I", tn_ptrs))
     rg_ptrs, rg_data = RAM_BASE + 0x2500, RAM_BASE + 0x2600
     rg_stock = tuple(min(4095, (i * 4095 + 32) // 64) for i in range(65)) + (4095,)
     for i in range(6):
@@ -356,19 +362,21 @@ def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path
 
     assert _call(uc, CODE_BASE + np3_syms["np3_select_slot"], box, 1, 0, 0) == 1
     assert pc_val[0] == 1
-    _call(uc, CODE_BASE + np3_syms["np3_mipu_hook"], box, handle, desc, 0x100C9C9A + 5)
+    _call(uc, CODE_BASE + np3_syms["np3_mipu_hook"], box, handle, desc, caller)
     cmat_applied = list(calls["cmat"][0][:9]) if calls["cmat"] else [1024, 0, 0, 0, 1024, 0, 0, 0, 1024]
     rgb65_writes = len(calls["rgb65"])
     y2c_writes = len(calls["y2c"])
     hsl_writes = len(calls["hsl"])
     assert rgb65_writes == 6 and y2c_writes == 2 and hsl_writes == 12
 
+    if parsed["bw"]:
+        assert all(not any(row) for _, _, row in calls["y2c"])
     # Apply the actual captured ARM CMAT matrix + RGB65 R/G/B curves to the synthetic scene for visual inspection!
     scene = make_test_scene().astype(np.float32) / 255.0
     if calls["rgb65"]:
         x_in = np.linspace(0.0, 1.0, 65)
         for ch in range(3):
-            curve = np.array(calls["rgb65"][ch][2][:65], dtype=np.float32) / 4095.0
+            curve = np.array(calls["rgb65"][2 * ch][2][:65], dtype=np.float32) / 4095.0
             scene[:, :, ch] = np.interp(scene[:, :, ch], x_in, curve)
     mat = np.array(cmat_applied, dtype=np.float32).reshape(3, 3) / 1024.0
     preview = np.clip(np.round(np.einsum("ij,hwj->hwi", mat, scene) * 255.0), 0, 255).astype(np.uint8)
@@ -378,8 +386,12 @@ def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path
         v.clear()
     assert _call(uc, CODE_BASE + np3_syms["np3_select_slot"], box, 0, 0, 0) == 1
     assert pc_val[0] == 3
-    _call(uc, CODE_BASE + np3_syms["np3_mipu_hook"], box, handle, desc, 0x100C9C9A + 5)
-    assert calls["cmat"][0][:9] == (1024, 0, 0, 0, 1024, 0, 0, 0, 1024)
+    _call(uc, CODE_BASE + np3_syms["np3_mipu_hook"], box, handle, desc, caller)
+    assert calls["cmat"] == [(1024, 0, 0, 0, 1024, 0, 0, 0, 1024, 7)]
+    assert calls["tone"] == [(i % 2, i // 2, tone_stock) for i in range(6)]
+    assert calls["rgb65"] == [(i % 2, i // 2, rg_stock) for i in range(6)]
+    assert calls["y2c"] == [(i, 1, (1000,) * 257 + (0,)) for i in range(2)]
+    assert calls["hsl"] == [(i, (256 if i < 4 else 0,) * 32) for i in range(12)]
     return {
         "source": label,
         "name": parsed["name"],
@@ -395,19 +407,39 @@ def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--video-dir", type=Path, help="Compare all four M18 synthetic LV presets")
     ap.add_argument("--yf4", type=Path, default=None, help="Optional real converted .YF4 preset to test in MIPU sim")
     ap.add_argument("--out-dir", type=Path, default=ROOT / "outputs/phase4/m16")
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    m16_bin, m16_syms = compile_thumb_kernel(
-        MEDIA_DIR, M9_SOURCES, "m9_call", M16_SYMS,
-        adaptive=True, ml=True, no_jump_tables=True, defines=("M16",),
-    )
     np3_bin, np3_syms = compile_thumb_kernel(
         MEDIA_DIR, ("cloud_np3.c",), "np3_mipu_hook",
         ("np3_scan_slots", "np3_select_slot", "np3_mipu_hook"),
         no_jump_tables=True,
+    )
+    if args.video_dir:
+        sheet = Image.new("RGB", (2*W, 2*(H+24)), (18, 20, 24))
+        draw = ImageDraw.Draw(sheet)
+        reports = []
+        for i in range(4):
+            path = args.video_dir / f"V{i+1:02}.YF4"
+            assert path.is_file()
+            row, rgb = run_arm_np3_preview(np3_bin, np3_syms, path)
+            x, y = (i%2)*W, (i//2)*(H+24)
+            draw.text((x+6, y+5), row["name"], fill="white")
+            sheet.paste(Image.fromarray(rgb), (x, y+24))
+            row["rgb65"] = struct.unpack_from("<65H", path.read_bytes(), 520)
+            row["mean_abs_diff"] = float(np.abs(rgb.astype(float)-make_test_scene()).mean())
+            assert row["mean_abs_diff"] > 0.5
+            reports.append(row)
+        sheet.save(args.out_dir / "video_preview.png")
+        report = dict(camera_verified=False, scene="synthetic RGB", presets=reports)
+        (args.out_dir / "video_report.json").write_text(json.dumps(report, indent=2)+"\n")
+        return 0
+    m16_bin, m16_syms = compile_thumb_kernel(
+        MEDIA_DIR, M9_SOURCES, "m9_call", M16_SYMS,
+        adaptive=True, ml=True, no_jump_tables=True, defines=("M16",),
     )
     grain_blob = fg_host.data_blob()
     stamp_blob = ds_host.font_table()

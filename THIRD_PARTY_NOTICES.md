@@ -12,6 +12,8 @@ This repository contains original code under [GNU GPL v3](LICENSE) and files por
 
 | Local Path | Upstream Source | License / SPDX |
 | --- | --- | --- |
+| `src/media/imu_embed.c`, `src/media/imu_embed.h` | `modules/imu_embedding/imu_embedding.c` — MOVFS, IMU FIFO, calibration, frame ring, protobuf and MOV append. Copyright (c) 2026 Wonder Lantern Z30 contributors | [MIT](licenses/Z30-MIT.txt) |
+| `src/zfc_prism/loader/imu_embed.py` | `src/z30_extensions/features/gyro/imu_embedding.py` — stock checks and two hooks adapted to C 1.81 WLCP v2. Copyright (c) 2026 Wonder Lantern Z30 contributors | [MIT](licenses/Z30-MIT.txt) |
 | `src/zfc_prism/loader/capture_native.py` | `features/video/rotation.py`, `features/connect/mtp_fast.py` | `MIT` |
 | `src/zfc_prism/loader/capture_af.py` | `features/photo/af_frame_colour.py`, `features/photo/af_frame_colour_ui.py` | `LicenseRef-Wonder-Lantern-Community` |
 | `src/zfc_prism/loader/capture_options.py` | `features/video/bitrate.py`, `features/nef/menu.py` (MIT), `features/video/bitrate_ui.py`, `features/photo/af_frame_colour_ui.py`, `features/liveview/red_night.py` (Community) | `LicenseRef-Wonder-Lantern-Community` with MIT attribution |
