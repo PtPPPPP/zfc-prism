@@ -248,7 +248,6 @@ static void release(struct m9_box *x) {
 
 #ifdef M10
 static void ml_enqueue(struct m9_box *,U);
-static int ml_dequeue(struct m9_box *,U,T *);
 #endif
 void m9_start(struct m9_box *x,U msg) {
 #ifdef M10
@@ -427,6 +426,10 @@ static void record_shot(struct m9_box *x) {
 }
 
 U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
+#ifdef FN_RECIPE
+    /* Freeze the publication boundary before any path can be preempted. */
+    U cutoff=ml_cutoff(ml_of(x));
+#endif
     U d=RD(msg+20);
     U w=HALF(d+2),h=HALF(d+4),op=RD(msg+16);
 #ifdef M10
@@ -443,7 +446,7 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 #endif
     if(!enter(&x->writer)) {
 #ifdef FN_RECIPE
-        ml_drop(x,msg,lb2_now(0));
+        ml_drop(ml_of(x),msg,cutoff);
 #endif
         return original(msg,early);
     }
@@ -466,7 +469,7 @@ U m9_call(struct m9_box *x,U msg,U early,U lut_buf) {
 #ifdef M10
     T q_at=0;
 #ifdef FN_RECIPE
-    lut_buf=FN_TABLE(fn_take(x,msg,&q_at));
+    lut_buf=FN_TABLE(ml_take(x,msg,&q_at,cutoff));
     if(q_at!=(T)-1
 #else
     if(ml_dequeue(x,msg,&q_at)

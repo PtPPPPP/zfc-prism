@@ -8,6 +8,10 @@
  * Only the recipe worker may publish or request reuse of the retired bank.
  */
 /* These offsets are used for synthetic codec state in the Unicorn fixtures. */
+_Static_assert(offsetof(struct ml,q_wr)==168 && offsetof(struct ml,q_msg)==172 &&
+               offsetof(struct ml,q_at)==192 && offsetof(struct ml,q_guard)==392 &&
+               offsetof(struct ml,q_overwrites)==416 && offsetof(struct ml,q_ticket)==420 &&
+               offsetof(struct ml,q_contention)==436, "Fn queue fixture ABI");
 _Static_assert(offsetof(struct ml,live_recipe)==388 && offsetof(struct ml,stride)==452 &&
                offsetof(struct ml,d)==460 && offsetof(struct ml,preview_hash)==1280 &&
                offsetof(struct ml,preview_gap)==1284 && offsetof(struct ml,main_epoch)==1288 &&
@@ -24,16 +28,20 @@ void fn_publish(struct m9_box *x,U table,U strength,U hash) {
     __atomic_store_n(&p->live_recipe,table|strength,__ATOMIC_RELEASE);
 }
 
-/* A new enqueue can only acquire the current bank. Reject reuse if a producer
- * may still be copying the previous publication into its queue record. */
+/* Lock order is writer then queue. After the scan a producer can only
+ * acquire the current bank. The worker alone changes the live bank. */
 U fn_reusable(struct m9_box *x,U table) {
     struct ml *p=ml_of(x);
     if(!table || !enter(&x->writer)) return 0;
-    int ok=FN_TABLE(__atomic_load_n(&p->live_recipe,__ATOMIC_ACQUIRE))!=table &&
-           !__atomic_load_n(&p->enqueue_busy,__ATOMIC_SEQ_CST);
+    if(!enter(&p->q_guard)) {
+        __atomic_store_n(&x->writer,0,__ATOMIC_RELEASE);
+        return 0;
+    }
+    int ok=FN_TABLE(__atomic_load_n(&p->live_recipe,__ATOMIC_ACQUIRE))!=table;
     for(U i=0;i<4;i++)
-        if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE) &&
+        if(__atomic_load_n(&p->q_ticket[i],__ATOMIC_ACQUIRE) &&
            FN_TABLE(p->queued_recipe[i])==table) ok=0;
+    __atomic_store_n(&p->q_guard,0,__ATOMIC_RELEASE);
     if(FN_TABLE(p->shot_recipe)==table && p->preview_epoch==p->main_epoch) {
         T now=lb2_now(0);
         if(now<p->preview_start || now-p->preview_start<8000000u) ok=0;

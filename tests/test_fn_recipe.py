@@ -5,7 +5,7 @@ No Fn installer or dial events. We drive snapshot/submit/label as their caller.
 import struct
 
 import pytest
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP
 
 from test_batch1 import BASE, RAM, Camera, ROOT
@@ -446,7 +446,8 @@ def test_m9_busy_drop_dedup_burst_and_8s_expiry(r):
     r.call("m9_start", r.x, msgs[0])
     r.call("m9_start", r.x, msgs[0])  # retire+republish duplicate
     assert r.get(r.ml + q_ow_off) == 0
-    assert sum(1 for i in range(4) if r.get(r.ml + q_msg_off + 4 * i) == msgs[0]) <= 1
+    assert sum(bool(r.get(r.ml+420+4*i)) and r.get(r.ml+q_msg_off+4*i)==msgs[0]
+               for i in range(4)) == 1
     for m in msgs[1:]:
         r.call("m9_start", r.x, m)
     assert r.get(r.ml + q_ow_off) == 1
@@ -536,3 +537,109 @@ def test_cfg_fault_injection_consistency(r, stock):
     assert r.get(r.ctx + 68) == 1
     assert r.get(r.ctx + 252 + 8) == prev_slot_before
     r.write_hook = None
+
+
+def main_message(dev, addr):
+    desc = addr+64
+    dev.write(addr+12, struct.pack("<III", 0x1021640b, 0x42181801, desc))
+    dev.write(desc+2, struct.pack("<HH", 4176, 2784))
+
+
+def interleave_enqueue(dev, peer, msg, trigger, tag):
+    """Preempt at a queue read and run the second CPU's real Thumb producer.
+
+    The emulator contexts have independent stacks. Only the queue ranges are
+    exchanged at this scheduling point. Both clocks deliberately read 101.
+    """
+    main_message(peer, msg)
+    seen = []
+
+    def transfer(src, dst):
+        for start, end in ((168,224), (388,440)):
+            dst.write(dst.ml+start, bytes(src.mem(src.ml+start,end-start)))
+
+    def preempt(*_):
+        if seen:
+            return
+        seen.append(dev.get(dev.ml+392))
+        transfer(dev,peer)
+        peer.put(peer.ml+388,tag)
+        peer.call("m9_start",peer.x,msg)
+        transfer(peer,dev)
+
+    addr=dev.ml+trigger
+    dev.uc.hook_add(UC_HOOK_MEM_READ,preempt,begin=addr,end=addr+3)
+    return seen
+
+
+@pytest.mark.parametrize("initial", [0, 0xffffffff-1])
+def test_busy_drop_reused_pointer_same_tick(r, stock, initial):
+    """Re-publish between loading an old ticket and its CAS, including wrap."""
+    msg, at = RAM+128, RAM+512
+    main_message(r,msg)
+    r.put(r.ml+168,initial)
+    r.put(r.ml+388,A|1)
+    r.call("m9_start",r.x,msg)
+    i=initial&3
+    seen=interleave_enqueue(r,Recipe(stock,{}),msg,172+4*i,B|2)
+    def original(u, *_):
+        u.reg_write(UC_ARM_REG_R0,1)
+        u.reg_write(UC_ARM_REG_PC,u.reg_read(UC_ARM_REG_LR))
+    r.uc.hook_add(UC_HOOK_CODE,original,begin=0x10216206,end=0x10216206)
+    r.put(r.x+224,1)
+    r.call("m9_call",r.x,msg,0,0)
+    r.put(r.x+224,0)
+    assert seen==[0] and r.get(r.ml+420+4*i)==(1 if initial else 2)
+    assert r.call("fn_take",r.x,msg,at)==B|2 and r.get(at)==101
+    assert r.call("fn_take",r.x,msg,at)==0 and r.get(at)==0xffffffff
+
+
+def test_consumer_payload_cannot_be_overwritten(r,stock):
+    """Another producer arrives after retirement, before the timestamp read."""
+    msg, at=RAM+128, RAM+512
+    for i in range(4):
+        main_message(r,msg+i*128)
+        r.put(r.ml+388,A|i)
+        r.call("m9_start",r.x,msg+i*128)
+    seen=interleave_enqueue(r,Recipe(stock,{}),msg+512,192,B|2)
+    assert r.call("fn_take",r.x,msg,at)==A
+    assert seen==[1] and r.get(at)==101
+    assert r.get(r.ml+436)==1 and r.get(r.ml+416)==0 and not r.get(r.ml+392)
+    for i in range(1,4):
+        assert r.call("fn_take",r.x,msg+i*128,at)==A|i
+    assert r.call("fn_take",r.x,msg+512,at)==0
+
+
+def test_reuse_and_consumer_fail_closed_on_contention(r):
+    msg, at=RAM+128, RAM+512
+    main_message(r,msg)
+    r.put(r.ml+388,A|1)
+    r.call("m9_start",r.x,msg)
+    r.put(r.ml+388,B)
+    r.put(r.ml+392,1)
+    assert r.call("fn_reusable",r.x,A)==0 and r.get(r.x+224)==0
+    assert r.call("fn_take",r.x,msg,at)==0
+    assert r.get(at)==0xffffffff and r.get(r.ml+392)==1
+    r.put(r.ml+392,0)
+    assert r.call("fn_reusable",r.x,A)==1
+    assert r.get(r.ml+436)==1
+
+
+def test_full_ring_duplicate_replaces_only_its_own_slot(r):
+    at=RAM+1024
+    msgs=[RAM+128+i*128 for i in range(5)]
+    for i,msg in enumerate(msgs):
+        main_message(r,msg)
+        if i<4:
+            r.put(r.ml+388,A|i)
+            r.call("m9_start",r.x,msg)
+    r.put(r.ml+388,B|1)
+    r.call("m9_start",r.x,msgs[2])
+    assert r.get(r.ml+416)==0
+    assert sum(bool(r.get(r.ml+420+4*i)) for i in range(4))==4
+    r.put(r.ml+388,B|3)
+    r.call("m9_start",r.x,msgs[4])
+    assert r.get(r.ml+416)==1
+    # The fifth distinct message displaces only the oldest publication.
+    assert r.call("fn_take",r.x,msgs[0],at)==0 and r.get(at)==0xffffffff
+    assert [r.call("fn_take",r.x,msg,at) for msg in msgs[1:]]==[A|1,B|1,A|3,B|3]

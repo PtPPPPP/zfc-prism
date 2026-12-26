@@ -5,9 +5,10 @@
 ## 2026-12-26 · 照片 Fn 与双拨盘
 
 - 从 `20c7313` 合入 Codex 后端 `fc4f8cc` 和 Antigravity 条带 `7bdbe63`。见 [功能与证据范围](FN-LUT.md) 和 [第三方许可](../THIRD_PARTY_NOTICES.md)。后续由 Antigravity 规划，Codex 执行、验证、交接和推送。
-- 通过「扩展功能 → 照片色彩 → Fn 风格快调」分配。保留原厂 f2，锁定不启用未验证的 15 个 f2 窗口。已按 `NEXT-PLAN.md` 及 GPT 审查修复 State 9 路由（`0x10303246`）、消除全部 `bic sp, sp, #7`、无锁先退后发去重与原子覆写计数、`ml_drop` 时间戳 cutoff、Row 1/轮询完成刷新、`assign_request` 锁超时清理与磁盘尽力恢复、`FNPREV` 双写失败保留原 `r->previous`。合计 **68 处编辑、612 处尾部重定位**。
-- `/usr/bin/python3 tools/fast_gate.py fn-lut` 通过。**73 项通过，0 跳过**（8.67s）。三次 QEMU 冷启动、7 场景、11 张菜单截图，WL.LOG 以 S=01 开头，unmodeled=0，copy_reject=0。
-- 同一份 `outputs/phase4/fn-lut/WL.PAT` **472,892 B**，SHA-256 `938f51815f7bec4c1ab4c5501f91de5f6e63756e25399cbde9c4dd237043073e`。不装卡。
+- 通过「扩展功能 → 照片色彩 → Fn 风格快调」分配。保留原厂 f2，锁定不启用未验证的 15 个 f2 窗口。已按 `NEXT-PLAN.md` 及 GPT 审查修复 State 9 路由（`0x10303246`）、消除全部 `bic sp, sp, #7`、Row 1/轮询完成刷新、`assign_request` 锁超时清理与磁盘尽力恢复、`FNPREV` 双写失败保留原 `r->previous`。合计 **68 处编辑、612 处尾部重定位**。
+- 复核 `386c38c` 后修复主图队列并发。用发布序号和原子比较交换防止旧调用误清同地址新记录。入队、出队、旧表复用扫描共享非阻塞保护，争用时放弃本次处理。满队列重复消息只更新原槽。新增 5 项回归，覆盖指定交错、回绕和竞争，未验证真机双核时序。
+- `/usr/bin/python3 tools/fast_gate.py fn-lut` 通过。**78 项通过，0 跳过**（8.75s）。三次 QEMU 冷启动、7 场景、11 张菜单截图，WL.LOG 以 S=01 开头，unmodeled=0，copy_reject=0。
+- 同一份 `outputs/phase4/fn-lut/WL.PAT` **473,084 B**，SHA-256 `f3ec0a1e9a5e932f3ba6a340a3ccb1215e01a4b8e0a12b4c331538b24b4779a8`。不装卡。
 - 仿真用合成表、注入的 State 9 与按住位（`fn_inputs=injected`，`fn_property_restore=simulated`，`native_fn_events_verified=false`，`lcd_evf_pixels_verified=false`）。部分预览元数据仍由夹具设置。原生事件到条带的完整链路、LCD/EVF 像素、实体按键与真机连拍时序尚未验收。
 
 ## 2026-12-23 · 拍摄选项

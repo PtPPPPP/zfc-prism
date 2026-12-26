@@ -22,7 +22,8 @@ struct ml {
     T q_at[4];
     _Alignas(64) U gate,next,stop;
 #ifdef FN_RECIPE
-    U live_recipe, enqueue_busy, queued_recipe[4], shot_recipe, q_overwrites;
+    U live_recipe, q_guard, queued_recipe[4], shot_recipe, q_overwrites;
+    U q_ticket[4], q_contention;
 #endif
     /* The immutable job parameters can share one line with the lease. */
     _Alignas(64) U table;
@@ -51,6 +52,40 @@ static U preview_bit(U w,U h) {
     if(w==160 && h==120) return 4;
     return 0;
 }
+#ifdef FN_RECIPE
+/* A ticket, not the reusable firmware message pointer, owns a record.
+ * q_guard serializes payload access. No task calls or waiting under it.
+ * Drop can run even when the guard is held: it only retires a ticket,
+ * never changes a payload. Zero is empty. Compare modulo 2^32 within
+ * a dispatch lifetime (far less than half a counter cycle). */
+static inline U ml_cutoff(struct ml *p) {
+    return __atomic_load_n(&p->q_wr,__ATOMIC_ACQUIRE);
+}
+
+static inline int ml_after(U ticket,U cutoff) {
+    return cutoff-ticket>=0x80000000u;
+}
+
+static int ml_retire(struct ml *p,U i,U msg,U cutoff) {
+    U ticket=__atomic_load_n(&p->q_ticket[i],__ATOMIC_ACQUIRE);
+    if(!ticket || ml_after(ticket,cutoff) ||
+       __atomic_load_n(&p->q_msg[i],__ATOMIC_RELAXED)!=msg) return 0;
+    return __atomic_compare_exchange_n(&p->q_ticket[i],&ticket,0,0,
+                                       __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+}
+
+static void ml_drop(struct ml *p,U msg,U cutoff) {
+    for(U i=0;i<4;i++) ml_retire(p,i,msg,cutoff);
+}
+
+static int ml_claim(struct ml *p,U msg,U cutoff) {
+    if(enter(&p->q_guard)) return 1;
+    __atomic_add_fetch(&p->q_contention,1,__ATOMIC_RELAXED);
+    ml_drop(p,msg,cutoff);
+    return 0;
+}
+#endif
+
 static void ml_enqueue(struct m9_box *x,U msg) {
     if(RD(msg+16)!=OP || RD(msg+12)!=0x1021640b) return;
     U d=RD(msg+20),w=HALF(d+2),h=HALF(d+4);
@@ -64,61 +99,86 @@ static void ml_enqueue(struct m9_box *x,U msg) {
         return;
     }
 #ifdef FN_RECIPE
-    __atomic_add_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
-    U recipe_now=__atomic_load_n(&p->live_recipe,__ATOMIC_SEQ_CST);
-    T now_q=lb2_now(5);
-    /* Never mutate a live published slot in place: atomically retire any
-     * matching msg first, then publish into a freshly claimed slot. */
-    for(U i=0;i<4;i++) {
-        U exp=msg;
-        __atomic_compare_exchange_n(&p->q_msg[i],&exp,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    U cutoff=ml_cutoff(p);
+    T stamp=lb2_now(5);
+    if(!ml_claim(p,msg,cutoff)) return;
+    U last=ml_cutoff(p);
+    U ticket=last+1u;
+    if(!ticket) ticket=1;
+    U slot=(ticket-1u)&3u;
+    /* Replace a duplicate in its own slot. Prefer empty slots on wrap
+     * so a retry cannot evict another queued still. */
+    U target=4, oldest=slot, oldest_id=last;
+    for(U n=0;n<4;n++) {
+        U i=(slot+n)&3u;
+        U id=__atomic_load_n(&p->q_ticket[i],__ATOMIC_ACQUIRE);
+        if(!id) {
+            if(target==4) target=i;
+        } else if(__atomic_load_n(&p->q_msg[i],__ATOMIC_RELAXED)==msg) {
+            /* A newer producer finished while this one sampled the clock. */
+            if(ml_after(id,cutoff)) goto release_queue;
+            target=i;
+            break;
+        } else if(last-id>last-oldest_id) {
+            oldest_id=id;
+            oldest=i;
+        }
     }
-    U s=__atomic_fetch_add(&p->q_wr,1,__ATOMIC_RELAXED)&3u;
-    if(__atomic_exchange_n(&p->q_msg[s],0,__ATOMIC_ACQ_REL)!=0)
+    if(target==4) {
+        /* Never displace a newer publication after a delayed enqueue. */
+        if(ml_after(oldest_id,cutoff)) goto release_queue;
+        target=oldest;
+    }
+    slot=target;
+    U old=__atomic_exchange_n(&p->q_ticket[slot],0,__ATOMIC_ACQ_REL);
+    if(old && __atomic_load_n(&p->q_msg[slot],__ATOMIC_RELAXED)!=msg)
         __atomic_add_fetch(&p->q_overwrites,1,__ATOMIC_RELAXED);
-    p->queued_recipe[s]=recipe_now;
-    p->q_at[s]=now_q;
+    p->queued_recipe[slot]=__atomic_load_n(&p->live_recipe,__ATOMIC_ACQUIRE);
+    p->q_at[slot]=stamp;
+    __atomic_store_n(&p->q_msg[slot],msg,__ATOMIC_RELAXED);
+    __atomic_store_n(&p->q_ticket[slot],ticket,__ATOMIC_RELEASE);
+    __atomic_store_n(&p->q_wr,ticket,__ATOMIC_RELEASE);
+release_queue:
+    __atomic_store_n(&p->q_guard,0,__ATOMIC_RELEASE);
 #else
     U s=p->q_wr++&3u;
     p->q_at[s]=lb2_now(5);
-#endif
     __atomic_store_n(&p->q_msg[s],msg,__ATOMIC_RELEASE);
-#ifdef FN_RECIPE
-    __atomic_sub_fetch(&p->enqueue_busy,1,__ATOMIC_SEQ_CST);
 #endif
 }
+
 #ifdef FN_RECIPE
-static void ml_drop(struct m9_box *x,U msg,T cutoff) {
+/* The caller owns x->writer until the shot and preview pins are installed. */
+static U ml_take(struct m9_box *x,U msg,T *at,U cutoff) {
     struct ml *p=ml_of(x);
+    *at=(T)-1;
+    p->shot_recipe=0;
+    if(RD(msg+12)!=0x1021640b || RD(msg+16)!=OP || !ml_claim(p,msg,cutoff)) return 0;
     for(U i=0;i<4;i++) {
-        U expected=msg;
-        if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg && p->q_at[i]<=cutoff) {
-            __atomic_compare_exchange_n(&p->q_msg[i],&expected,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
-        }
+        if(!ml_retire(p,i,msg,cutoff)) continue;
+        *at=p->q_at[i];
+        p->shot_recipe=p->queued_recipe[i];
+        break;
     }
+    __atomic_store_n(&p->q_guard,0,__ATOMIC_RELEASE);
+    return p->shot_recipe;
 }
-#endif
+
+U fn_take(struct m9_box *x,U msg,T *at) {
+    return ml_take(x,msg,at,ml_cutoff(ml_of(x)));
+}
+#else
 static int ml_dequeue(struct m9_box *x,U msg,T *at) {
     if(RD(msg+12)!=0x1021640b || RD(msg+16)!=OP) return 0;
     struct ml *p=ml_of(x);
     for(U i=0;i<4;i++) {
         if(__atomic_load_n(&p->q_msg[i],__ATOMIC_ACQUIRE)==msg) {
             *at=p->q_at[i];
-#ifdef FN_RECIPE
-            p->shot_recipe=p->queued_recipe[i];
-#endif
             __atomic_store_n(&p->q_msg[i],0,__ATOMIC_RELEASE);
             return 1;
         }
     }
     return 0;
-}
-
-#ifdef FN_RECIPE
-U fn_take(struct m9_box *x,U msg,T *at) {
-    struct ml *p=ml_of(x);
-    if(!ml_dequeue(x,msg,at)) { p->shot_recipe=0; *at=(T)-1; }
-    return p->shot_recipe;
 }
 #endif
 
