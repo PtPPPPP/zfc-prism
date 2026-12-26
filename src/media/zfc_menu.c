@@ -756,10 +756,12 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
             put_pair(m,m->label_slots[i],285+2*i,zh);
             if (i>=2 && i<=4 && !RD(B3(m)+68))
                 put_pair(m,m->value_slots[i],297,zh);
+            else if ((AF_OBJ(m)[13]&255)==i+1 && !(AF_OBJ(m)[13]&256))
+                put_pair(m,m->value_slots[i],S_UNSAVED,zh);
             else if (i<2 || i==5)
                 put_pair(m,m->value_slots[i],RD(B3(m)+(i==5?12:4+i*4))?S_ON:S_OFF,zh);
             else if ((AF_OBJ(m)[13]&255)==i+1)
-                put_pair(m,m->value_slots[i],AF_OBJ(m)[13]&256?S_DONE:S_UNSAVED,zh);
+                put_pair(m,m->value_slots[i],S_DONE,zh);
             else put_ascii_auto(m->value_slots[i],(const char *)str_ptr(m,S_DASH),zh);
         }
 #endif
@@ -1090,6 +1092,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 #ifdef BATCH3
     U (*action)(U,U)=(U(*)(U,U))str_ptr(m,273);
     if (page_idx==ROOT_PAGE && row==AF_ROW) {
+        AF_OBJ(m)[13]=0;
         open_ext_page(m,AF_PAGE,AF_OBJ(m),0x2453);
         return;
     }

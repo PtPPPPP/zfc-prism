@@ -98,7 +98,7 @@ def bind_rows(plan, fx):
 
 def install(plan, kernel, symbols, standalone=None):
     plan.alloc(bytes(-plan.address % 64))
-    state = plan.alloc(bytes(0x46000), name="b3_state")
+    state = plan.alloc(bytes(0x6000), name="b3_state")
     addr = plan.alloc(kernel, name="b3_cpu")
     f = {k: addr+v for k, v in symbols.items()}
     plan.features["batch3"] = f

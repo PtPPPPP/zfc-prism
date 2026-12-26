@@ -11,6 +11,7 @@
 #define HALF(p) (*(volatile u16 *)(p))
 #define BYTE(p) (*(volatile u8 *)(p))
 #define SUBJECT 0xc2597990u
+#define B3_PIXELS_BYTES (544u * 1024u)
 
 struct roi { u32 left,top,width,height; u8 *data; };
 struct batch {
@@ -20,10 +21,12 @@ struct batch {
     u32 path[2], nroi;
     struct roi roi[4];
     _Alignas(64) u32 wire[80];
-    u8 scratch[F5_SCRATCH], pixels[256*1024];
+    u8 scratch[F5_SCRATCH];
+    u8 *pixels;
+    u32 pixels_cap;
 };
 _Static_assert(offsetof(struct batch,count)==16 && offsetof(struct batch,lens)==68,"strip and menu ABI");
-_Static_assert(sizeof(struct batch)<=0x46000,"WLCP state");
+_Static_assert(sizeof(struct batch)<=0x6000,"WLCP state");
 
 static u32 now(void) {
     unsigned long long t;
@@ -75,17 +78,30 @@ void b3_init(struct batch *q,u32 cfg,u32 limits) {
     // WLCP initial state is zero. No file I/O in AF, JPEG or LCD callbacks.
     q->path[0]=cfg;
     q->path[1]=limits;
+    u32 raw=FW(0x1020da74,u32,u32,u32)(B3_PIXELS_BYTES+64u,0u);
+    if (raw>=0xc0000000u && raw<0xf0000000u-(B3_PIXELS_BYTES+64u)) {
+        q->pixels=(u8 *)((raw+63u)&~63u);
+        q->pixels_cap=B3_PIXELS_BYTES;
+    }
     transfer(q,0,0);
     transfer(q,1,0);
 }
 
 u32 b3_action(struct batch *q,u32 row) {
-    if (!row) { q->skin=(q->skin+1)&3; q->count=0; }
-    else if (row==1) q->tracking^=1;
-    else if (row==2) q->focus^=1;
-    else if (row==6) q->star^=1;
-    else return set_limit(&q->lens,row) && transfer(q,1,1);
-    return transfer(q,0,1);
+    if (row<=2 || row==6) {
+        u32 *slot = !row ? &q->skin : row==1 ? &q->tracking : row==2 ? &q->focus : &q->star;
+        u32 old=*slot;
+        *slot = !row ? (old+1)&3 : old^1;
+        if (!transfer(q,0,1)) { *slot=old; return 0; }
+        if (!row) q->count=0;
+        return 1;
+    }
+    struct limit *p=lookup(&q->lens,row!=5);
+    if (!p) return 0;
+    struct limit old=*p;
+    if (!set_limit(&q->lens,row)) return 0;
+    if (!transfer(q,1,1)) { *p=old; return 0; }
+    return 1;
 }
 
 static u32 people(void) {
@@ -107,9 +123,9 @@ void b3_latch(struct batch *q) {
     if (!q->skin || !lock(q)) return;
     u32 n=WORD(SUBJECT+0x38), w=HALF(SUBJECT+10), h=HALF(SUBJECT+12);
     q->count=0;
-    if (n && n<=4 && w && h && w<=8192 && h<=8192 && WORD(SUBJECT+0x28)<400 && people()==1) {
+    if (n && n<=32 && w && h && w<=8192 && h<=8192 && WORD(SUBJECT+0x28)<400 && people()==1) {
         q->gw=w; q->gh=h;
-        for (u32 i=0;i<n;i++) {
+        for (u32 i=0;i<n && q->count<F5_MAX_FACES;i++) {
             u32 a=SUBJECT+0x3c+64*i;
             if (WORD(a)==~0u || BYTE(a+4)!=1) continue;
             u32 j=q->count++*2;
@@ -125,15 +141,15 @@ void b3_latch(struct batch *q) {
 void b3_prepare(struct batch *q,const u8 *y,u32 stride,u32 wh) {
     u32 w=wh&65535,h=wh>>16,level=q->skin;
     q->nroi=0;
-    if (!level || !q->count || !lock(q)) return;
+    if (!level || !q->count || !q->pixels || !q->pixels_cap || !lock(q)) return;
     s32 box[4][4];
     u32 n=0;
-    if (stride>=w && w<=8192 && h<=8192 && now()-q->timestamp<500000 &&
+    if (stride>=w && w<=8192 && h<=8192 && now()-q->timestamp<3000000u &&
         f5_same_ratio(w,h,q->gw,q->gh))
         n=map_boxes(q->gw,q->gh,q->boxes,q->count,w,h,box);
     q->count=0;
     __atomic_store_n(&q->guard,0,__ATOMIC_RELEASE);
-    u32 left=sizeof(q->pixels), passes=level==3?3:2;
+    u32 left=q->pixels_cap, passes=level==3?3:2;
     for (u32 i=0;i<n;i++) {
         f5_pick_t p;
         s32 *b=box[i];
@@ -164,8 +180,10 @@ void b3_row(struct batch *q,u8 *in,u32 y,u32 width) {
 
 u32 b3_star(struct batch *q,const u32 *msg,u32 caller,u32 *copy) {
     if (!q->star || caller!=0x100efd33 || (u32)msg!=0xc239c2c0 ||
-        BYTE(0xc18e5a44)!=9 || (WORD(0xc1f8880c)&0xc0000000) ||
-        !(WORD(0x20145200)&WORD(0x20144110)&1)) return 0;
+        BYTE(0xc18e5a44)!=9 || (WORD(0xc1f8880c)&0xc0000000)) return 0;
+    u32 scr=BYTE(0xc1825b01);
+    u32 pipe=scr==0u ? 0x20144000u : scr==1u ? 0x20140000u : 0u;
+    if (!pipe || !(WORD(pipe+0x1200u)&WORD(pipe+0x110u)&1u)) return 0;
     u32 mov=WORD(0xc1810f14);
     if (mov && (mov<0xc0000000 || mov>=0xd0000000 || (mov&3) || WORD(mov))) return 0;
     for (u32 i=0;i<15;i++) copy[i]=msg[i];

@@ -1,6 +1,11 @@
 # Nikon Z fc C 1.81 · Batch 3 离线集成，未装卡
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。最近一次记录的实体卡版本为 M16。
 
+## 2026-12-26 · Batch 3 人像、对焦与暗光取景
+- [Batch 3 锚点、哈希与边界](BATCH3-PORTRAIT-AF.md)。独立 `142,308` B（17 编辑，SHA-256 `e0a456c3d053633541ae463e5d4300cc43397fe3bf9298af98705f0afc1508b9`），全合包 `616,324` B（79 编辑，SHA-256 `c08953cdfc5cd81b1a53cb82bd38e2392d56b36dac9ee204cfb83a94c2a146e0`）。0 VFP、0 `bic sp`、0 重叠、0 缺字。
+- 审查修复：ROI 改走 `POOL_ALLOC` 动态 544 KiB（`WL.PAT` 瘦身 262 KiB，覆盖 600×600 大特写）；`b3_latch` 遍历最多 32 条主体筛 4 张人脸、锁存窗口放宽至 3 s；`b3_star` 同时允许 LCD/EVF；`b3_action` 写失败回滚 RAM 并对开关/限位行显示「未保存」。
+- `fast_gate.py batch3` **8 通过、0 跳过**（1.12s），QEMU 冷启动 3/3 均 `S=01`、`unmodeled=copy_reject=0`。`fn-lut`（78）/ `m18`（16）/ `m17`（35）冻结回归哈希未变。
+- `B3CFG.BIN` 32 B / `FLOCK.BIN` 268 B 默认关闭。`focus-lock` 缺真实镜头协议（恒显示「未识别镜头」透传），**未装卡，`camera_verified: false`**。
 
 ## 2026-12-26 · M17 预拍摄与 NEF XMP 裁切
 - [M17 锚点、哈希与边界](M17-PRECAPTURE.md) 独立 39,152 B / 合包 589,108 B。失租保留旧槽登记，当前 JPEG 回原厂。修正 LCD 切档和 info 窗口。DX 裁切与颗粒共享 CRD。

@@ -33,17 +33,19 @@ class Camera:
         u.mem_map(0x10020000, 0x2200000)
         u.mem_write(0x10020000, ROM)
         u.mem_map(0xc1800000, 0x2800000)
+        u.mem_map(0x20140000, 0x2000)
         u.mem_map(0x20144000, 0x2000)
         u.mem_write(BASE, relocate(patch.tail, patch.relocs, BASE-LINK_BASE))
         for e in patch.edits:
             u.mem_write(e.address, relocate(e.replacement, e.relocs, BASE-LINK_BASE))
         self.read, self.write = u.mem_read, u.mem_write
         self.files = {}
+        self.fail_write = False
         self.clock = 800000
         self.services = {0x1002c20c, 0x1002c1e4, 0x102c63d4, 0x102c63fe, 0x102c644a, 0x102c647a,
                          0x101d6708, 0x1045d964, 0x1044b652, 0x1021553e, 0x1044ddf2,
                          0x10323e50, 0x10323dd4, 0x1032a6e8, 0x1044c1dc,
-                         0x10198a48, 0x1021a256, 0x10190d44, 0x1021a218}
+                         0x10198a48, 0x1021a256, 0x10190d44, 0x1021a218, 0x1020da74}
         for addr in self.services:
             u.hook_add(UC_HOOK_CODE, self.service, begin=addr, end=addr)
         for k, addr in self.f.items():
@@ -72,9 +74,16 @@ class Camera:
         elif pc == 0x102c63d4:
             self.path = bytes(self.read(x, 24)).split(b"\0")[0]
             result = 7 if y or self.path in self.files else 0xffffffff
+        elif pc == 0x1020da74:
+            assert x <= 544 * 1024 + 64
+            result = 0xc3a00000
         elif pc == 0x102c647a:
-            self.files[self.path] = bytes(self.read(y, n))
-            self.put(actual, n)
+            if self.fail_write:
+                self.put(actual, 0)
+                result = 0xffffffff
+            else:
+                self.files[self.path] = bytes(self.read(y, n))
+                self.put(actual, n)
         elif pc == 0x102c644a:
             data = self.files[self.path][:n]
             self.write(y, data)
@@ -100,7 +109,7 @@ class Camera:
             u.reg_write(R+i, v)
         u.reg_write(a.UC_ARM_REG_SP, SP)
         u.reg_write(LR, end|1)
-        u.emu_start(pc|1, end, count=6000000)
+        u.emu_start(pc|1, end, count=20000000)
         assert u.reg_read(PC) == end, hex(u.reg_read(PC))
         assert u.reg_read(a.UC_ARM_REG_SP) == SP
         for i in range(4, 12):
@@ -117,6 +126,7 @@ class Camera:
 
 def test_private_rows_faces_gradient_and_strength():
     m = Camera(True)
+    m.call("boot")
     w, h = 192, 128
     src = bytes(78+12*((x//3+y//3)%2)+95*(x>=48) for y in range(h) for x in range(w))
     uv = bytes([111, 144])*(w*h//2)
@@ -157,8 +167,41 @@ def test_private_rows_faces_gradient_and_strength():
         assert any(((x+.5-cx)*2/bw)**2 + ((y+.5-cy)*2/bh)**2 <= 1.01 for cx, cy, bw, bh in boxes)
 
 
+def test_multi_subject_closeup_and_latency():
+    m = Camera(True)
+    m.call("boot")
+    m.put(m.q, 2)
+    # 6 entries in SUBJECT: 2 non-face (type 2, 3) + 4 faces (type 1) -> must latch all 4 faces.
+    m.write(TABLE + 10, struct.pack("<HH", 192, 128))
+    m.put(TABLE + 0x38, 6)
+    entries = [(10, 2, (48, 64, 40, 40)), (11, 3, (96, 64, 40, 40)),
+               (12, 1, (32, 48, 40, 40)), (13, 1, (80, 48, 40, 40)),
+               (14, 1, (128, 48, 40, 40)), (15, 1, (160, 80, 40, 40))]
+    for i, (ident, kind, box) in enumerate(entries):
+        m.write(TABLE + 0x3c + i * 64, struct.pack("<IBx4h", ident, kind, *box))
+    m.call(DETECT, DIM, DIM, DIM)
+    assert m.get(m.q + 16) == 4
+    # 2 s latency still applies (window is 3 s); 4 s latency expires.
+    m.write(BUF, bytes([120]) * (192 * 128))
+    m.clock += 2_000_000
+    m.call("b3_prepare", m.q, BUF, 192, 192 | (128 << 16))
+    assert m.get(m.q + 1344) == 4
+    m.call(DETECT, DIM, DIM, DIM)
+    m.clock += 4_000_000
+    m.call("b3_prepare", m.q, BUF, 192, 192 | (128 << 16))
+    assert m.get(m.q + 1344) == 0
+    # Close-up face (> 256 KiB ROI, <= 544 KiB dynamic pool) must NOT be skipped.
+    w, h = 768, 768
+    m.write(BUF, bytes([128]) * (w * h))
+    m.subjects([(384, 384, 600, 600)], w, h)
+    m.call(DETECT, DIM, DIM, DIM)
+    m.call("b3_prepare", m.q, BUF, w, w | (h << 16))
+    assert m.get(m.q + 1344) == 1
+
+
 def test_m16_lut_grain_then_m15_crop():
     m = Camera(True)
+    m.call("boot")
     w, h = 640, 416
     fx, dst, lut = m.f["fx_state"], BUF+0x100000, BUF+0x200000
     m.put(m.q, 2)
@@ -241,7 +284,7 @@ def test_lens_limits_persist_and_lcd_cleanup():
     m.put(lens+8, 800)
     assert m.call("b3_action", m.q, 4)
     assert set(m.files) == {b"A:\\ZFC\\FLOCK.BIN", b"A:\\ZFC\\B3CFG.BIN"}
-    m.write(m.q, bytes(0x46000))
+    m.write(m.q, bytes(0x6000))
     m.call("boot")
     assert m.get(m.q+8)==1
     for serial, target, allow in [(0, 100, True), (456, 100, True), (123, 500, True),
@@ -268,6 +311,26 @@ def test_lens_limits_persist_and_lcd_cleanup():
     assert m.call("b3_action", m.q, 5)
 
 
+def test_config_write_failure_rollback():
+    m = Camera()
+    m.call("boot")
+    lens = m.q + 68
+    m.put(lens, 123, 50, 200, 1000, 1000, 1)
+    assert m.call("b3_action", m.q, 0) == 1
+    assert m.call("b3_action", m.q, 3) == 1
+    before_cfg = m.read(m.q, 16)
+    before_slot = m.read(lens + 24, 16)
+    m.fail_write = True
+    for row in (0, 1, 2, 6):
+        assert m.call("b3_action", m.q, row) == 0
+        assert m.read(m.q, 16) == before_cfg
+    m.put(lens + 8, 800)
+    assert m.call("b3_action", m.q, 4) == 0
+    assert m.read(lens + 24, 16) == before_slot
+    assert m.call("b3_action", m.q, 5) == 0
+    assert m.read(lens + 24, 16) == before_slot
+
+
 def test_starlight_stack_only():
     m = Camera()
     msg = words(0, 0, 192, 1152, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0)
@@ -283,9 +346,18 @@ def test_starlight_stack_only():
 
     m.u.hook_add(UC_HOOK_CODE, timing_consumer, begin=TIMING+8, end=TIMING+8)
     m.u.hook_add(UC_HOOK_MEM_WRITE, lambda u, k, p, *a: writes.append(p))
-    for enabled, sw in ((0, 0), (1, 0), (1, 0x80000000)):
+    # LCD off/on/half-press, then EVF active, then HDMI/unknown screen (2).
+    cases = ((0, 0, 0, 1, 0), (1, 0, 0, 1, 0), (1, 0x80000000, 0, 1, 0),
+             (1, 0, 1, 0, 1), (1, 0, 2, 1, 1))
+    for enabled, sw, scr, lcd_live, evf_live in cases:
         m.put(m.q+12, enabled)
         m.put(0xc1f8880c, sw)
+        m.write(0xc1825b01, bytes([scr]))
+        m.put(0x20145200, lcd_live)
+        m.put(0x20144110, lcd_live)
+        m.put(0x20141200, evf_live)
+        m.put(0x20140110, evf_live)
         m.call(TIMING, MSG, end=TV_LR & ~1)
-    assert seen == [(MSG, msg), (SP-96, msg[:12]+words(750)+msg[16:]), (MSG, msg)]
+    capped = (SP-96, msg[:12]+words(750)+msg[16:])
+    assert seen == [(MSG, msg), capped, (MSG, msg), capped, (MSG, msg)]
     assert m.read(MSG, 60)==msg and all(SP-512<=x<SP for x in writes)
