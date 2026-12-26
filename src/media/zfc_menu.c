@@ -352,7 +352,26 @@ static U put_slot_label(struct zfc_menu_box *m, U slot, U text_slot, int zh) {
     return wide;
 }
 
+#ifdef BATCH3
+#define AF_PAGE 967u
+#define AF_OBJ(m) ((U *)str_ptr(m,274))
+#define B3(m) str_ptr(m,272)
+#ifdef CAPTURE_OPTIONS
+#define AF_ROW 7u
+#else
+#define AF_ROW 1u
+#endif
+static void skin_row(struct zfc_menu_box *m,U i,int zh) {
+    U level=RD(B3(m));
+    put_pair(m,m->label_slots[i],277,zh);
+    put_pair(m,m->value_slots[i],level?277+level*2:S_OFF,zh);
+}
+#endif
+
 static void sync_page_metas(struct zfc_menu_box *m, int zh) {
+#ifdef BATCH3
+    AF_OBJ(m)[10]=AF_OBJ(m)[11+zh];
+#endif
 #ifdef M14
     m->sound_page[10]=m->sound_meta[zh];
 #ifdef M15
@@ -554,6 +573,9 @@ static void fx_fmt_np3_label(struct zfc_menu_box *m, U slot, char *out) {
 }
 static void fx_rows(struct zfc_menu_box *m, int zh) {
     struct fx_state *fx = (struct fx_state *)(uintptr_t)m->fx_state_ptr;
+#ifdef BATCH3
+    skin_row(m,7,zh);
+#endif
     put_pair(m, FX_TITLE, S_FX_MENU, zh);
     put_pair(m, m->label_slots[0], S_FX_SOFT, zh);
     put_pair(m, m->label_slots[1], S_FX_SFTL, zh);
@@ -593,6 +615,14 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
 
     if (page_idx == ROOT_PAGE) {
         put_pair(m, SLOT_ROOT_TITLE, S_ROOT, zh);
+#ifdef BATCH3
+        put_pair(m,m->label_slots[AF_ROW],275,zh);
+        put_ascii_auto(m->value_slots[AF_ROW],(const char *)str_ptr(m,S_EMPTY),zh);
+#ifndef CAPTURE_OPTIONS
+        skin_row(m,0,zh);
+        return;
+#endif
+#endif
 #ifdef M17
 #ifdef CAPTURE_OPTIONS
 #define PRE_ROW 6u
@@ -719,6 +749,20 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
             if (put_slot_label(m, slot, m->label_slots[r], zh)) m->lbl_wide_mask |= (uint8_t)(1u << r);
             put_ascii_auto(m->value_slots[r], (const char *)(uintptr_t)str_ptr(m, (slot == active) ? S_STAR : S_EMPTY), zh);
         }
+#ifdef BATCH3
+    } else if (page_idx==AF_PAGE) {
+        put_pair(m,SLOT_STATUS_TITLE,275,zh);
+        for (U i=0;i<6;i++) {
+            put_pair(m,m->label_slots[i],285+2*i,zh);
+            if (i>=2 && i<=4 && !RD(B3(m)+68))
+                put_pair(m,m->value_slots[i],297,zh);
+            else if (i<2 || i==5)
+                put_pair(m,m->value_slots[i],RD(B3(m)+(i==5?12:4+i*4))?S_ON:S_OFF,zh);
+            else if ((AF_OBJ(m)[13]&255)==i+1)
+                put_pair(m,m->value_slots[i],AF_OBJ(m)[13]&256?S_DONE:S_UNSAVED,zh);
+            else put_ascii_auto(m->value_slots[i],(const char *)str_ptr(m,S_DASH),zh);
+        }
+#endif
     } else if (page_idx == STATUS_PAGE) {
         put_pair(m, SLOT_STATUS_TITLE, S_STATUS, zh);
         put_pair(m, m->label_slots[0], S_STATUS, zh);
@@ -764,6 +808,10 @@ void zfc_menu_init(struct zfc_menu_box *m) {
     m->lut_page[1]    = PTR(m->root_page);
     m->picker_page[1] = PTR(m->lut_page);
     m->status_page[1] = PTR(m->root_page);
+#ifdef BATCH3
+    AF_OBJ(m)[0]=(AF_PAGE<<16)|2;
+    AF_OBJ(m)[1]=PTR(m->root_page);
+#endif
 
     for (U i = 2u; i < 10u; i++) {
         m->root_page[i]   = (i == 4u) ? m->root_page[4]   : 0u;
@@ -857,6 +905,9 @@ U zfc_menu_get_page(struct zfc_menu_box *m, U grp, U idx) {
 #endif
 #endif
 #endif
+#ifdef BATCH3
+    if (idx==AF_PAGE) return PTR(AF_OBJ(m));
+#endif
     if (idx == ROOT_PAGE)      return PTR(m->root_page);
     if (idx == PHOTO_LUT_PAGE) return PTR(m->lut_page);
     if (idx == PRESET_PAGE)    return PTR(m->picker_page);
@@ -877,6 +928,9 @@ U zfc_menu_is_owned(struct zfc_menu_box *m, U page_obj) {
 #endif
 #endif
 #endif
+#endif
+#ifdef BATCH3
+    if (page_obj==PTR(AF_OBJ(m))) return 1;
 #endif
     return page_obj == PTR(m->root_page) || page_obj == PTR(m->lut_page) ||
            page_obj == PTR(m->picker_page) || page_obj == PTR(m->status_page);
@@ -900,7 +954,11 @@ void zfc_menu_open_root(struct zfc_menu_box *m) {
     if (!m || !m->ready) return;
     m->root_page[1] = TAB_BAR_OBJ;
     reset_page_top(m->root_page);
+#if defined(BATCH3) && !defined(CAPTURE_OPTIONS)
+    open_ext_page(m,ROOT_PAGE,m->root_page,0x2452);
+#else
     open_ext_page(m, ROOT_PAGE, m->root_page, ROOT_ID_BASE);
+#endif
 }
 
 void zfc_menu_open_direct_lut(struct zfc_menu_box *m) {
@@ -986,6 +1044,9 @@ void zfc_menu_render(struct zfc_menu_box *m, U page_obj) {
 #endif
 #endif
 #endif
+#ifdef BATCH3
+    if(page_idx==AF_PAGE) { title_id=0x2459; title_slot=SLOT_STATUS_TITLE; }
+#endif
     U tw = CALL2(WIDGET_FIND_FN, title_id, root_w);
     if (tw) {
         if (tw >= 0xc0000000u) WR(tw + 12u, zh ? 3u : 2u);
@@ -1026,6 +1087,27 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 #endif
     typedef U (*tgl_fn)(U);
     typedef U (*exp_fn)(U);
+#ifdef BATCH3
+    U (*action)(U,U)=(U(*)(U,U))str_ptr(m,273);
+    if (page_idx==ROOT_PAGE && row==AF_ROW) {
+        open_ext_page(m,AF_PAGE,AF_OBJ(m),0x2453);
+        return;
+    }
+    if (page_idx==AF_PAGE && row<6) {
+        AF_OBJ(m)[13]=(row+1)|(action(B3(m),row+1)<<8);
+        open_ext_page(m,AF_PAGE,AF_OBJ(m),0x2453+row);
+        return;
+    }
+#ifdef CAPTURE_OPTIONS
+    if (page_idx==FX_PAGE && row==7) {
+#else
+    if (page_idx==ROOT_PAGE && row==0) {
+#endif
+        action(B3(m),0);
+        open_ext_page(m,page_idx,(U *)page_obj,0x2452);
+        return;
+    }
+#endif
 
     if (page_idx == ROOT_PAGE) {
 #ifdef M17

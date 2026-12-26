@@ -263,6 +263,10 @@ static void run_rows(struct m9_box *x,U who) {
             ml_row(in+width,src+GAP,width);
 #ifdef M16
             struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
+#ifdef BATCH3
+            if(fx && fx->b3 && RD(fx->b3))
+                ((void(*)(U,U,U,U))fx->row)(fx->b3,in,y,width);
+#endif
             if(fx && fx->soft_gw) fx_soft_row(fx,in,y,width,who);
             if(p->table) {
                 if(d->palette) nv65_cached_pairs(p->table,in,in+width,out,out+width,width/2);
@@ -324,6 +328,10 @@ static U process(struct m9_box *x,U src_y,U src_uv,U table,T a) {
     set_pri(WORK_PRI);
 #ifdef M16
     struct fx_state *fx=(struct fx_state *)(uintptr_t)p->fx_ptr;
+#ifdef BATCH3
+    if(fx && fx->b3)
+        ((void(*)(U,U,U,U))fx->prepare)(fx->b3,src_y,p->stride,d->width|(d->height<<16));
+#endif
     int soft_ok=fx_soft_prepare(fx,src_y,p->stride,d->width,d->height);
 #ifdef FN_RECIPE
     int lut_ok=table!=0u;

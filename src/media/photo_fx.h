@@ -126,6 +126,9 @@ struct fx_state {
 
     U cfg_path;            /* 136 */
     U pad1;                /* 140 */
+#ifdef BATCH3
+    U b3, prepare, row;    /* 144..155, outside the config wire */
+#endif
     _Alignas(64) U cfg_wire[32]; /* 192..319: 128 B guarantees an aligned 64 B DMA slice at any load base */
 };
 
@@ -210,6 +213,9 @@ static inline int fx_stamp_on(const struct fx_state *fx) {
 }
 
 static inline int fx_any_pixel_effect(const struct fx_state *fx) {
+#ifdef BATCH3
+    if (fx && fx->b3 && RD(fx->b3) && RD(fx->b3+16)) return 1;
+#endif
     return fx_soft_on(fx) || fx_grain_on(fx) || fx_stamp_on(fx);
 }
 

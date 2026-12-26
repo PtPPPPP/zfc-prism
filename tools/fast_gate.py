@@ -20,6 +20,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 PROFILES = {
+    "batch3": {
+        "build": ["/usr/bin/python3", "tools/build_batch3.py"],
+        "pytest": ["tests/test_batch3_portrait_af.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_batch3_qemu.py"],
+        "static_json": "outputs/phase4/batch3/static.json",
+        "qemu_json": "outputs/phase4/batch3/qemu.json",
+    },
     "m17": {
         "build": ["/usr/bin/python3", "tools/build_m17.py"],
         "pytest": ["tests/test_m17_precapture.py", "tests/test_m17_xmp_crop.py"],
@@ -147,8 +154,8 @@ def main() -> int:
         "l2_result": l2.splitlines()[-1],
         "l3_ran": not args.skip_qemu,
     }
-    if args.target == "m17":
-        combo = json.loads((ROOT / "outputs/phase4/m17/with-full/static.json").read_text())
+    if args.target in ("m17", "batch3"):
+        combo = json.loads((ROOT / f"outputs/phase4/{args.target}/with-full/static.json").read_text())
         assert "passed" in l2 and "skipped" not in l2
         for build in (static_info, combo):
             assert build["overlap"] == build["missing_glyphs"] == build["bic_sp"] == build["vfp"] == 0

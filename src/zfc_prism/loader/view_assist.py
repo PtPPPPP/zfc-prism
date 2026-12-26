@@ -192,6 +192,9 @@ def install_view(plan, state, funcs):
     if "precapture" in plan.features:
         pre = plan.features["precapture"]
         tick += constant("r0", pre["state"]) + invoke(pre["pc_icon"])
+    if "batch3" in plan.features:
+        b = plan.features["batch3"]
+        tick += constant("r0", b["state"]) + invoke(b["b3_overlay"])
     hook(0x1032402E, "osd_commit", f"""
         push {{r4,lr}};
         bl inner;

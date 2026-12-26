@@ -1,6 +1,6 @@
-# Nikon Z fc C 1.81 · M17/M18 离线集成，未装卡
-
+# Nikon Z fc C 1.81 · Batch 3 离线集成，未装卡
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。最近一次记录的实体卡版本为 M16。
+
 
 ## 2026-12-26 · M17 预拍摄与 NEF XMP 裁切
 - [M17 锚点、哈希与边界](M17-PRECAPTURE.md) 独立 39,152 B / 合包 589,108 B。失租保留旧槽登记，当前 JPEG 回原厂。修正 LCD 切档和 info 窗口。DX 裁切与颗粒共享 CRD。
@@ -57,4 +57,4 @@
   - **Video / IMU**: `H264` table `0x10717144` (max 144/120 Mbps, no H.265/10-bit); `1800s` & `180000 ms @ 0x102A0470` limits; TDK `ICM-42605` 6-axis IMU (gyro + FIFO unused by stock) for **M18** Gyroflow `meta/gyrf` + `[eVR]` (`0x102436C1`).
   - **M19 (independent research)**: `IIP` hardware filters (20.7 MP in tens of ms), `BCM4345C0` 5GHz/`PTPIP`, in-body eVR.
 - **Hard non-goals**: no CPU real-time video 3D LUT, no 10-bit/H.265, no mechanical IBIS, no custom microcode for `A926`/`DSP_0..2`/`TL4_0..1`.
-- **Menu notes**: free IDs above `0x2426`, free pages `964..973`. Keep `put_ascii_auto()`, `lbl_wide_mask`/`val_wide_mask`, unique leaf `title_id`, and `no_jump_tables=True` (zero `.rodata` in `zfc_menu.c`).
+- **Menu notes**: free IDs above `0x2459`, free pages `968..973`. Keep `put_ascii_auto()`, `lbl_wide_mask`/`val_wide_mask`, unique leaf `title_id`, and `no_jump_tables=True` (zero `.rodata` in `zfc_menu.c`).

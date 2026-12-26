@@ -208,6 +208,9 @@ def install_menu_framework(
     pre = plan.features.get("precapture")
     if pre:
         root_ids = (*root_ids, 0x2450) if capture else (ml.ROOT_IDS[0],)
+    b3 = plan.features.get("batch3")
+    if b3:
+        root_ids = (*root_ids, 0x2451) if capture else (0x2452, 0x2451)
     rows = len(root_ids)
     menu_box = plan.alloc(bytes(1536 if fx else 1216 if view else 832 if sound else MENU_BOX_SIZE), name="zfc_menu_box")
     menu_cpu = plan.alloc(menu_kernel, name="zfc_menu_cpu", thumb=True, is_code=True)
@@ -419,13 +422,15 @@ def install_menu_framework(
             str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
         fx_layout = _make_leaf_layout(plan, im, "fx_layout", 271, 0x2433)
-        fx_geom = _make_geom(plan, "fx", visible=7, label_x1=380, val_x0=390)
-        fx_disp = plan.alloc(struct.pack("<7I", *([page_ev] * 7)), name="fx_events")
+        fx_ids = tuple(range(0x242C, 0x2433)) + ((0x2452,) if b3 else ())
+        nfx = len(fx_ids)
+        fx_geom = _make_geom(plan, "fx", visible=nfx, label_x1=380, val_x0=390)
+        fx_disp = plan.alloc(struct.pack(f"<{nfx}I", *([page_ev] * nfx)), name="fx_events")
         for i, flags in enumerate((0x1209, 0x3009)):
-            ctrls = _make_controls(plan, f"fx_c{i}", tuple(range(0x242C, 0x2433)),
+            ctrls = _make_controls(plan, f"fx_c{i}", fx_ids,
                                    ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
             meta = _make_page_meta(plan, f"fx_m{i}", leaf_flags, fx_geom, fx_layout, ctrls,
-                                   fx_disp, 0x70007, ext_extra)
+                                   fx_disp, nfx*0x10001, ext_extra)
             plan.put(menu_box + 1260 + i * 4, struct.pack("<I", meta))
         np3_layout = _make_leaf_layout(plan, im, "np3_layout", 272, 0x2445)
         np3_geom = _make_geom(plan, "np3_pick", visible=8, label_x1=620, val_x0=630)
@@ -460,6 +465,25 @@ def install_menu_framework(
         assert len(str_ptrs) <= 256
         str_ptrs.extend([0] * (256 - len(str_ptrs)))
         str_ptrs.extend([pre["state"], pre["pc_cycle"] | 1])
+        for en, zh in LABELS:
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+    if b3:
+        from .batch3 import LABELS
+        page = plan.alloc(bytes(56), name="b3_page")
+        b3["page"] = page
+        layout = _make_leaf_layout(plan, im, "b3_layout", 253, 0x2459)
+        geom = _make_geom(plan, "b3", visible=6, label_x1=398, val_x0=408)
+        events = plan.alloc(struct.pack("<6I", *([page_ev]*6)), name="b3_events")
+        for i, flags in enumerate((0x1209, 0x3009)):
+            ctrls = _make_controls(plan, f"b3_c{i}", range(0x2453, 0x2459),
+                                   ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
+            meta = _make_page_meta(plan, f"b3_m{i}", leaf_flags, geom, layout, ctrls,
+                                   events, 0x60006, ext_extra)
+            plan.put(page + 44 + i*4, struct.pack("<I", meta))
+        assert len(str_ptrs) <= 272
+        str_ptrs.extend([0] * (272-len(str_ptrs)))
+        str_ptrs.extend([b3["state"], b3["b3_action"] | 1, page])
         for en, zh in LABELS:
             str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
@@ -501,6 +525,8 @@ def install_menu_framework(
     asm_lines.append(invoke(mf["zfc_menu_init"]))
     # Assign our shared vtable (+16 = +4 words) to all four extension page objects.
     asm_lines.append(constant("r1", vtable))
+    if b3:
+        asm_lines.append(constant("r0", page) + "str r1, [r0,#16];")
     for page_off in (240, 288, 336, 384) + ((512,) if sound else ()) + ((832,) if view else ()) + ((1216, 1280) if fx else ()) + ((PAGE_OFFSET,) if capture else ()):
         asm_lines.append(f"{constant('r0', page_off + 16)} str r1, [r4, r0];")
     # Apply RAM metadata patches (Photo Shooting direct row & 8th menu tab) after menu_box is ready.
@@ -728,6 +754,7 @@ def install_menu_framework(
             status=ml.STATUS_PAGE,
             **({"sound": 962} if sound else {}),
             **({"view": 963} if view else {}),
+            **({"batch3": 967} if b3 else {}),
             **({"capture": 966} if capture else {}),
             **({"fx": 964, "np3": 965} if fx else {}),
         ),

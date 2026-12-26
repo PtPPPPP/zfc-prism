@@ -15,6 +15,19 @@ M9_SOURCES = ("m9.c", "nv65.S", "nv65_v2.S", "m8_row.S", "dma640_clean.S")
 LV1_SOURCES = ("lv_lut.c", "dma640_clean.S")
 
 
+class MappedThumb(bytes):
+    """ELF mapping symbols distinguish literal pools from Thumb instructions."""
+    def __new__(cls, raw, elf, base):
+        obj = super().__new__(cls, raw)
+        symbols = subprocess.check_output(["arm-none-eabi-readelf", "-sW", elf], text=True)
+        marks = sorted((int(r[1], 16)-base, r[7][1]) for r in map(str.split, symbols.splitlines())
+                       if len(r)>=8 and r[6]=="1" and r[7].startswith(("$a", "$t", "$d")))
+        assert marks[0] == (0, "t") and all(m in ("d", "t") for _, m in marks)
+        marks.append((len(raw), "d"))
+        obj.thumb_ranges = [(a, b) for (a, m), (b, _) in zip(marks, marks[1:]) if m=="t" and b>a]
+        return obj
+
+
 def compile_thumb_kernel(
     media_dir: Path,
     files: tuple[str, ...] | list[str],
@@ -33,14 +46,14 @@ def compile_thumb_kernel(
             subprocess.run(
                 [
                     "arm-none-eabi-gcc",
-                    "-mcpu=cortex-a9",
+                    "-mcpu=cortex-a7" if "BATCH3" in defines else "-mcpu=cortex-a9",
                     "-mthumb",
                     *(["-DM9_ADAPTIVE"] if adaptive else []),
                     *(["-DM10", "-Wl,-u,ml_worker"] if ml else []),
                     *(f"-D{d}" for d in defines),
                     *(["-fno-jump-tables"] if no_jump_tables else []),
                     "-mfloat-abi=soft",
-                    "-O2",
+                    *(["-Os", "-fno-tree-switch-conversion"] if "BATCH3" in defines else ["-O2"]),
                     "-ffunction-sections",
                     "-ffreestanding",
                     "-fno-strict-aliasing",
@@ -57,13 +70,24 @@ def compile_thumb_kernel(
                 ],
                 check=True,
             )
+            if "BATCH3" in defines:
+                sections = subprocess.check_output(["arm-none-eabi-objdump", "-h", elf], text=True)
+                for fields in map(str.split, sections.splitlines()):
+                    if len(fields)>2 and fields[1].startswith((".rodata", ".data", ".bss", ".got")):
+                        assert int(fields[2], 16) == 0, fields
             binfile = elf.with_suffix(".bin")
             subprocess.run(["arm-none-eabi-objcopy", "-j", ".text", "-O", "binary", elf, binfile], check=True)
             raw = binfile.read_bytes()
             sym_text = subprocess.check_output(["arm-none-eabi-nm", "-S", elf], text=True)
             assert "__aeabi" not in sym_text, f"Unexpected __aeabi helper in {entry_symbol}: {sym_text}"
             offsets = {s[-1]: int(s[0], 16) - base for s in map(str.split, sym_text.splitlines()) if s[-2] == "T"}
-            assert not any(i.mnemonic.startswith(("v", "sdiv", "udiv")) for i in disassemble(raw, base))
+            if "BATCH3" in defines:
+                from .imu_embed import audit
+                raw = MappedThumb(raw, elf, base)
+                for a, b in raw.thumb_ranges:
+                    audit(disassemble(raw[a:b], base+a))
+            else:
+                assert not any(i.mnemonic.startswith(("v", "sdiv", "udiv")) for i in disassemble(raw, base))
             versions.append((raw, offsets))
     assert versions[0] == versions[1]
     return versions[0]

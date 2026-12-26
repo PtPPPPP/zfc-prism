@@ -60,6 +60,9 @@ def install(
     for key in (*PHOTO, "m16_set_fx", "m16_fx_crd_hook", "m16_fx_latch_shot"):
         if key in symbols:
             m[key] = cpu + symbols[key]
+    if "batch3" in plan.features and "m16_fx_grain_row" in symbols:
+        for key in ("m16_fx_grain_row", "m16_fx_lut_blend_row"):
+            m[key] = cpu + symbols[key]
     plan.features["m9"] = m
     m.update(
         arena=arena,

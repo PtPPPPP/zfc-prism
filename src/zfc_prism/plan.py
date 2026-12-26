@@ -52,7 +52,8 @@ class Plan:
         self.tail.extend(raw)
         self.tail.extend(bytes(pad))
         if is_code and raw:
-            self.code_spans.append((addr, len(raw), thumb, name or f"code@{addr:#x}"))
+            for start, end in getattr(data, "thumb_ranges", [(0, len(raw))]):
+                self.code_spans.append((addr+start, end-start, thumb, name or f"code@{addr:#x}"))
         return addr
 
     def put(self, address: int, data: bytes) -> None:

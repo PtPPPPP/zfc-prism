@@ -56,6 +56,9 @@ def install_photo_fx(
     np3_funcs = {k: np3_cpu + v for k, v in np3_symbols.items() if k.startswith("np3_")}
     view_mask_ptr = (view_state + 64) if view_state else 0
 
+    if "batch3" in plan.features:
+        from .batch3 import bind_rows
+        bind_rows(plan, fx_state)
     # Populate static pointers inside struct fx_state
     plan.put(fx_state + 48, struct.pack("<IIII", grain_data, stamp_table, 0, view_mask_ptr))
     plan.put(fx_state + 136, struct.pack("<I", cfg_path))
