@@ -1,4 +1,5 @@
 """Relocated M15.2 Thumb, simulated lens, SD, DISP snapshot, hardware scopes & aspect masks."""
+import json
 import struct
 from functools import lru_cache
 import pytest
@@ -38,9 +39,26 @@ def _native(c, start, stop):
         c.uc.mem_write(pos, _stock()[pos-0x10020000:stop-0x10020000])
 
 
+class ViewCamera(Camera):
+    def __init__(self, *args):
+        self.cleans = []
+        super().__init__(*args)
+
+    def stub(self, u, pc, size, data):
+        if pc == 0x1002C1E4:
+            assert size == 4  # ARM, not Thumb
+            self.cleans.append((u.reg_read(R0), u.reg_read(R0+1)))
+        super().stub(u, pc, size, data)
+
+    def viewlog(self):
+        symbols = json.loads((ROOT/"outputs/phase4/m15/static.json").read_text())["menu_symbols"]
+        self.call(self.fn["view_init"] + symbols["view_export"] - symbols["view_init"], self.s)
+        return self.files[r"A:\ZFC\VIEWLOG.BIN"]
+
+
 @pytest.fixture
 def view():
-    c = Camera(ROOT / "outputs/phase4/m15", "view", SITES)
+    c = ViewCamera(ROOT / "outputs/phase4/m15", "view", SITES)
     c.call("view_init", c.s)
     return c
 
@@ -528,6 +546,58 @@ def test_file_index_and_mn16_hooks(view):
             check_hooks(5568, 3712, 5568, 2048, raw=True)
 
 
+def _native_panel(c, panel):
+    """Stock device lookup, timing selection and register programming on simulated MMIO."""
+    from unicorn import UC_HOOK_CODE
+    u = c.uc
+    for start, stop in ((0x1027E49E, 0x1027E750), (0x10280660, 0x10280A74),
+                        (0x10297650, 0x10297EB0), (0x1068E6C4, 0x1068E6D4)):
+        _native(c, start, stop)
+    # Scatter copy of device table and descriptors. Stub the OS registry only.
+    table = 0xC18014C0
+    off = 0x120893D4 - 0x10020000 + 0x14C0
+    u.mem_write(table, _stock()[off:off+64])
+    devices = {}
+
+    def registry(uc, pc, size, data):
+        key = uc.reg_read(R0)
+        if pc == 0x101D66E6:
+            devices[key] = uc.reg_read(R0+1)
+        else:
+            uc.reg_write(R0, devices[key])
+        uc.reg_write(PC, uc.reg_read(LR))
+
+    for pc in (0x101D66E6, 0x101D66FC):
+        u.hook_add(UC_HOOK_CODE, registry, begin=pc, end=pc)
+    c.call(0x10297650)
+    run(c, 0x1027E49E, 0x1027E4B4)
+    assert c.read(0xC1808170+0x1C) == (devices[0x143],)
+    assert c.read(devices[0x143]+4) == (0x4000,)
+
+    # Skip panel power, unrelated colour processing and delay services.
+    for pc in (0x10363AB0, 0x1029CFF0, 0x1027D4B4, 0x10298480,
+               0x10298C1A, 0x10298DC6, 0x10217026):
+        u.mem_write(pc, bytes.fromhex("00207047"))
+    u.mem_write(0x102825F4, bytes.fromhex("01207047"))
+    u.mem_write(0xC1808170+0x34, words(CTX))
+    u.mem_write(DISP_MMIO+0x1100, words(1))
+    u.mem_write(DISP_MMIO+0x110, words(0))
+    u.mem_write(DISP_MMIO+0x1200, words(0))
+    u.reg_write(SP, STACK)
+    u.reg_write(R0, panel)
+    u.reg_write(R0+1, 0)
+    u.emu_start(0x10280855, 0x1028095C, count=3000)
+    assert u.reg_read(PC) == 0x1028095C
+    timing = u.reg_read(SP)+0xC
+    assert struct.unpack("<HH", u.mem_read(timing+0x2E, 4)) == ((768, 1024) if panel else (480, 720))
+    assert c.read(DISP_MMIO+0x110) == c.read(DISP_MMIO+0x1220) == (1,)
+    assert c.read(0x20140110) == (0,)
+    u.reg_write(SP, STACK)
+    assert c.call(0x1029790C, devices[0x143], 8, 1) == 0
+    assert c.read(DISP_MMIO+0x1200) == (0x11,)
+    assert c.read(0x20141200) == (0,)
+
+
 def test_self_clearing_mask_and_overlay_without_hist(view):
     """LiveView OSD commit (0x1032402E) self-clears stale mask pixels on LCD & EVF without histogram."""
     c = view
@@ -558,7 +628,13 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
         0x1021553E,
     ))
 
+    def forbid_flush(*_):
+        pytest.fail("mask invoked full-screen flush")
+
+    u.hook_add(UC_HOOK_CODE, forbid_flush, begin=0x1044DDF2, end=0x1044DDF2)
+
     def run_commit(scr=0):
+        c.cleans.clear()
         u.mem_write(0xC1825B01, bytes([scr]))
         u.reg_write(SP, STACK)
         u.reg_write(LR, END | 1)
@@ -582,10 +658,16 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     for hx, hy in hud_pts:
         assert fb[hy * CW + hx] == 0xffffffff
 
+    assert sum(n for _, n in c.cleans) == 218 * CW * 4
+    run_commit()
+    assert not c.cleans
+    assert len(c.viewlog()) == 96
+
     # Simulate a widget clearing a transparent hole inside the shaded region; next commit re-shades it
     u.mem_write(OSD_FB + (10 * CW + 360) * 4, words(0))
     run_commit(0)
     assert _read_osd_words(c)[10 * CW + 360] == 0xb8000000
+    assert c.cleans == [((OSD_FB + (10*CW+360)*4) & ~63, 64)]
 
     # Switch to 16:9: ch=480*3120//3712=403 -> cy0=38, cy1=441; stale XPAN line at y=108 cleared!
     u.mem_write(c.s + 64, words(3))
@@ -600,6 +682,8 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     u.mem_write(c.s + 64, words(4))
     run_commit(0)
     fb = _read_osd_words(c)
+    assert all(length <= 512 and (addr-OSD_FB) % (CW*4) in (0,448,2368)
+               for addr,length in c.cleans if OSD_FB+100*CW*4 <= addr < OSD_FB+380*CW*4)
     assert fb[240 * CW + 120] == 0xe8ffffff and fb[240 * CW + 599] == 0xe8ffffff
     assert fb[38 * CW + 360] == 0
     for hx, hy in hud_pts:
@@ -618,16 +702,37 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     u.mem_write(0xC2017738, bytes(12))
     u.mem_write(evf_fb, bytes(ecw * ech * 4))
     u.mem_write(c.s + 64, words(1))
-    u.mem_write(0x20141200, words(1))
-    u.mem_write(0x20140110, words(1))
+    _native_panel(c, 1)
     run_commit(1)
+    assert sum(n for _, n in c.cleans) == 218 * ecw * 4
+    log = c.viewlog()
+    assert len(log) == 128 and struct.unpack_from("<I", log, 92) == (1,)
+    assert struct.unpack_from("<8I", log, 96) == (
+        1, 1 << 24, 0x111, 30 << 16, ecw | (480 << 16), 1, evf_fb, 5)
+    run_commit(1)
+    assert not c.cleans
+    assert struct.unpack_from("<8I", c.viewlog(), 96)[5:] == (1, evf_fb, 4)
     efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
     assert efb[30 * ecw + 480] == efb[509 * ecw + 100] == 0xb8000000
     assert not any(efb[:30 * ecw]) and not any(efb[510 * ecw:])
 
+    # The output control, not the channel-1 configuration byte, gates OSD.
+    u.mem_write(DISP_MMIO+0x110, words(0))
+    u.mem_write(evf_fb + (42*ecw + 99)*4, words(0))
+    run_commit(1)
+    assert c.cleans == [(evf_fb + (42*ecw + 96)*4, 64)]
+    assert struct.unpack_from("<8I", c.viewlog(), 96)[2] == 0x11
+
+    # Transient viewport would put the EVF centre inside the bottom band.
+    for rect in ((960, 540, 0, 0, 960, 300), (960, 540, 0, 0, -1, 540)):
+        u.mem_write(0xC2017738, struct.pack("<6h", *rect))
+        run_commit(1)
+        assert not any(u.mem_read(evf_fb, ecw*ech*4))
+    assert not c.cleans
+
 
 def test_evf_scope_and_mask(view):
-    """EVF (screen==1, 960x540) uses pipe 0x20140000, EVF hist rect, viewport 0xC2017738 & flush(1)."""
+    """EVF (screen==1, 960x540) uses shared internal pipe 0x20144000, EVF hist rect, viewport 0xC2017738 & flush(1)."""
     c = view
     _setup_scope_env(c)
     u = c.uc
@@ -657,22 +762,11 @@ def test_evf_scope_and_mask(view):
     ))
 
     # Configure EVF screen=1, handle at +16, SCR_DIM stays 720x480 (real HW behavior of 0x1044B652!),
-    # pipe 0x20140000 ONLY (LCD pipe off)
+    # The separate device 0x142 stays idle.
     u.mem_write(0xc1825b01, bytes([1]))
     u.mem_write(0xc1823d9c + 16, words(0x87654321))
     u.mem_write(SCR_DIM, struct.pack("<2H", 720, 480))
     u.mem_write(HIST_ENTRY + 0x12, struct.pack("<4h", 617, 316, 817, 417))
-    u.mem_write(0x20144000 + 0x1200, words(0))
-    u.mem_write(0x20140000 + 0x1200, words(1))
-    u.mem_write(0x20140000 + 0x110, words(1))
-    u.mem_write(0x20140000 + 0x200, words(0x10300100))
-    u.mem_write(0x20140000 + 0x204, words(W | (H << 16)))
-    u.mem_write(0x20140000 + 0x260, words(2 << 16))
-    u.mem_write(0x20140000 + 0x210 + 8, words(LV_Y_DEFAULT))
-    u.mem_write(0x20140000 + 0x220 + 8, words(LV_UV_DEFAULT))
-    u.mem_write(0x20140000 + 0x240, words(YS))
-    u.mem_write(0x20140000 + 0x250, words(US))
-
     # Case A: 0xC2017738 empty -> centred 3:2 fit on a 4:3 EVF
     u.mem_write(0xc2017738, bytes(12))
     u.mem_write(evf_fb, bytes(ecw * ech * 4))
@@ -1047,8 +1141,7 @@ def test_panel_flip_retirement_and_evf_pixel_aspect(view):
         u.mem_map(addr, 0x200000)
     u.mem_write(0x1021553E, assemble(constant("r0", SCR_DIM+4) + "ldr r0,[r0]; bx lr;", 0x1021553E))
     u.mem_write(0xC1823D9C+16, words(42))
-    u.mem_write(0x20141200, words(1))
-    u.mem_write(0x20140110, words(1))
+    _native_panel(c, 0)
     u.mem_write(0xC2017738, struct.pack("<6h", 1920, 1080, 0, 60, 1920, 1020))
     u.mem_write(c.s+60, words(0))
 
@@ -1085,8 +1178,10 @@ def test_panel_flip_retirement_and_evf_pixel_aspect(view):
         assert c.read(panels[scr][1]+(30*960*4 if scr else 0))[0] == shade
         assert not any(draw(scr, 1, 0))
     assert c.read(c.s+140) == (0,)
-    # Simulated non-LV UI, then movie mode and a dark EVF with LCD still on.
-    for addr, val in ((0xC182CF20, 9), (0xC2016CC4, 1), (0x20141200, 0)):
+    # Device 0x142 alone cannot authorize an overlay on either internal panel.
+    u.mem_write(0x20141200, words(1))
+    u.mem_write(0x20140110, words(1))
+    for addr, val in ((0xC182CF20, 9), (0xC2016CC4, 1), (DISP_MMIO+0x1200, 0)):
         assert any(draw(1, 0, 1))
         u.mem_write(addr, bytes([val]))
         assert not any(draw(1, 0, 1))
