@@ -46,7 +46,8 @@ def install_view(plan, state, funcs):
         ptr = plan.alloc(("A:\\ZFC\\" + filename).encode("ascii") + bytes(1))
         plan.put(state+offset, struct.pack("<I", ptr))
 
-    scratch = plan.alloc(bytes(8192 + 63 + 64), name="view_scratch")
+    # Aligned scopes, four surface records, then a cache-aligned VEW2 export.
+    scratch = plan.alloc(bytes(8192 + 63 + 64 + 128), name="view_scratch")
     plan.put(state + 68, struct.pack("<I", scratch))
 
     crop_buf = plan.alloc(bytes(256), name="view_crop_buf")
