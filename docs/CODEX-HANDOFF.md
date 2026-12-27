@@ -2,6 +2,7 @@
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。
 
 ## 2026-12-27 · 六项修复与写卡（main · `0b4179f`，基线 `49041a9`）
+- **最新卡状态** 21:55 从 `1fb577d` 重写同一份已验证全合包。只读重挂后 `ZFC` 下 167 个文件全部校验通过，已安全卸载。`WL.33P` 与当前包相同，回退到修复前请用 `WL.32P`。写前副本及清单见 `outputs/phase4/live-photo/redeploy-1fb577d-20261227-215530/`。
 - 新全合包 `outputs/phase4/live-photo/with-full/WL.PAT`，659,184 B，92 处编辑，SHA-256 `c7577c5bd333f189ddfa47ffd0bfa174129fab30ae191f315197a8486726226f`。测试卡 `5AD1-6B03` 旧包 `WL.32P`，五份诊断隔离为 `*.32L`，无旧 WL.LOG。只读重挂后 166 个文件哈希及新旧包 cmp 通过，已卸载。归档见 `outputs/phase4/live-photo/before-six-fixes-49041a9/`。
 - [Live Photo](LIVE-PHOTO.md) 增加 DMA 全范围检查、独占创建、超时后台恢复、探测写入失败处理。NP3 选择与写表共用非阻塞锁，争用时保留原选择。[M15](M15-VIEW.md) 静止边带分批检查、监看图按行清洗。
 - `fast_gate.py` 六个目标均通过。live-photo 46 项及 20 个子测试、4 次冷启动，另有 M15 20、fn-lut 87、M17 36、M18 16（3 条警告）、Batch 3 8，均无跳过。全合包通过静态检查、Unicorn 与 QEMU，`WL.LOG=S=01`，`unmodeled=copy_reject=0`。文件独占创建在模拟 FAT32 上验证，实机 exFAT 待验。
