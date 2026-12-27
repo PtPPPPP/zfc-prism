@@ -345,6 +345,7 @@ def test_date_stamp_respects_xpan_crop_and_latch(m16_kernel, stamp_table):
 def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
     raw, syms = np3_kernel
     stubs = (
+        0x1011BD12,  # MIPU_LATCH
         0x1011D39C,  # MIPU_WRITE_CMAT
         0x1011D44C,  # MIPU_WRITE_TONE
         0x1011D63A,  # MIPU_WRITE_RGB65
@@ -354,7 +355,7 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
         0x1045D970,  # PROP_SET
     )
     uc = _make_uc(raw, stubs)
-    calls: dict[str, list] = {"cmat": [], "tone": [], "rgb65": [], "hsl": [], "y2c": [], "prop_set": []}
+    calls: dict[str, list] = {"latch": [], "cmat": [], "tone": [], "rgb65": [], "hsl": [], "y2c": [], "prop_set": []}
     pc_val = [3]  # pretend stock Picture Control is Vivid (3)
 
     def _hook(u: Uc, addr: int, size: int, user_data):
@@ -362,7 +363,9 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
         r1 = u.reg_read(UC_ARM_REG_R1)
         r2 = u.reg_read(UC_ARM_REG_R2)
         r3 = u.reg_read(UC_ARM_REG_R3)
-        if addr == 0x1011D39C:
+        if addr == 0x1011BD12:
+            calls["latch"].append((r0, r1))
+        elif addr == 0x1011D39C:
             calls["cmat"].append(struct.unpack("<10h", u.mem_read(r1, 20)))
         elif addr == 0x1011D44C:
             calls["tone"].append((r1, r2, struct.unpack("<206H", u.mem_read(r3, 412))))
@@ -407,6 +410,8 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
     stock_cmat = RAM_BASE + 0x2400
     uc.mem_write(stock_cmat, struct.pack("<10h", 1024, 0, 0, 0, 1024, 0, 0, 0, 1024, 7))
     uc.mem_write(desc + 0x54, struct.pack("<I", stock_cmat))
+    uc.mem_write(desc + 0xCC, struct.pack("<I", 1))
+    uc.mem_write(desc + 0xD0, struct.pack("<I", 1))
 
     rg_ptrs = RAM_BASE + 0x2500
     rg_data = RAM_BASE + 0x2600
@@ -446,12 +451,29 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
     assert len(calls["y2c"]) == 2
     assert calls["y2c"][0][2][100] == 1500
     assert len(calls["hsl"]) == 12
+    assert calls["latch"] == [(handle, 1)]
+
+    # Partial 60 Hz LV commit with same gen_applied and no RGB65/Y2C/HSL descriptors:
+    # must write only CMAT + latch, skipping untouched blocks.
+    calls = {k: [] for k in calls}
+    uc.mem_write(desc + 0x64, struct.pack("<III", 0, 0, 0))
+    uc.mem_write(desc + 0x78, struct.pack("<I", 0))
+    _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9C9A + 5)
+    assert len(calls["cmat"]) == 1
+    assert calls["rgb65"] == [] and calls["y2c"] == [] and calls["hsl"] == []
+    assert calls["latch"] == [(handle, 1)]
+    # Restore descriptors for Still and OFF restore checks.
+    uc.mem_write(desc + 0x64, struct.pack("<I", rg_ptrs))
+    uc.mem_write(desc + 0x68, struct.pack("<I", hs_ptrs))
+    uc.mem_write(desc + 0x78, struct.pack("<I", y2_ptrs))
 
     # Run Still MIPU hook (0x100C9730 + 5)
+    calls = {k: [] for k in calls}
     _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9730 + 5)
-    assert len(calls["cmat"]) == 2
+    assert len(calls["cmat"]) == 1
+    assert calls["latch"] == [(handle, 1)]
 
-    # Switch back to OFF (slot 0) -> restores PC=3 and next LV frame restores stock MIPU
+    # Switch back to OFF (slot 0) -> restores PC=3 and next LV frame restores stock MIPU + latch
     calls = {k: [] for k in calls}
     rc = _call(uc, CODE_BASE + syms["np3_select_slot"], box_addr, 0, 0, 0)
     assert rc == 1
@@ -459,6 +481,72 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
     _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9C9A + 5)
     assert len(calls["cmat"]) == 1 and calls["cmat"][0][:9] == (1024, 0, 0, 0, 1024, 0, 0, 0, 1024)
     assert len(calls["rgb65"]) == 6 and len(calls["y2c"]) == 2 and len(calls["hsl"]) == 12
+    assert calls["latch"] == [(handle, 1)]
+
+
+def test_mipu_np3_hook_skips_on_nonzero_rc():
+    """Verify shipped fx_mipu_np3 skips np3_mipu_hook when 0x100C9092 returns != 0."""
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    from zfc_prism.wlcp import LINK_BASE, relocate, unpack_wlcp
+
+    wl_pat = Path(__file__).resolve().parents[1] / "outputs/phase4/fn-lut/WL.PAT"
+    if not wl_pat.is_file():
+        pytest.skip("fn-lut WL.PAT missing")
+    patch = unpack_wlcp(wl_pat.read_bytes())
+    edit = next(e for e in patch.edits if e.address == 0x100C9092)
+    rep = relocate(edit.replacement, edit.relocs, 0)
+    hook_addr = struct.unpack_from("<I", rep, 6)[0] & ~1
+    off = hook_addr - LINK_BASE
+
+    md = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+    insns = list(md.disasm(patch.tail[off : off + 48], hook_addr))
+    assert any(i.mnemonic == "cbnz" and i.op_str.startswith("r4,") for i in insns), insns
+
+    # Extract movw/movt ip target for runner (1st blx ip) and np3_mipu_hook (2nd blx ip).
+    targets = []
+    movw = movt = None
+    for i in insns:
+        if i.mnemonic == "movw" and i.op_str.startswith("ip,"):
+            movw = int(i.op_str.split("#")[1], 0)
+        elif i.mnemonic == "movt" and i.op_str.startswith("ip,"):
+            movt = int(i.op_str.split("#")[1], 0)
+        elif i.mnemonic == "blx" and i.op_str == "ip" and movw is not None and movt is not None:
+            targets.append(((movt << 16) | movw) & ~1)
+            movw = movt = None
+    assert len(targets) == 2, targets
+    runner_addr, np3_hook = targets
+
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    uc.mem_map(LINK_BASE, (len(patch.tail) + 0x2000 + 0xFFF) & ~0xFFF)
+    uc.mem_write(LINK_BASE, bytes(patch.tail))
+    uc.mem_map(0x00000000, 0x10000)
+    uc.mem_map(RAM_BASE, 0x10000)
+
+    called = {"np3": 0}
+    runner_rc = [1]
+
+    def _runner_hook(u: Uc, addr: int, size: int, _):
+        u.reg_write(UC_ARM_REG_R0, runner_rc[0])
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+    def _np3_hook(u: Uc, addr: int, size: int, _):
+        called["np3"] += 1
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+    uc.hook_add(UC_HOOK_CODE, _runner_hook, begin=runner_addr, end=runner_addr)
+    uc.hook_add(UC_HOOK_CODE, _np3_hook, begin=np3_hook, end=np3_hook)
+
+    for rc, want in ((1, 0), (0, 1)):
+        called["np3"] = 0
+        runner_rc[0] = rc
+        uc.reg_write(UC_ARM_REG_R0, RAM_BASE + 0x1000)
+        uc.reg_write(UC_ARM_REG_R1, RAM_BASE + 0x2000)
+        uc.reg_write(UC_ARM_REG_R2, 1)
+        uc.reg_write(UC_ARM_REG_SP, RAM_BASE + 0x8000)
+        uc.reg_write(UC_ARM_REG_LR, STOP_ADDR | 1)
+        uc.emu_start(hook_addr | 1, STOP_ADDR, count=1000)
+        assert uc.reg_read(UC_ARM_REG_R0) == rc
+        assert called["np3"] == want
 
 
 def test_m16_hans_font_coverage():

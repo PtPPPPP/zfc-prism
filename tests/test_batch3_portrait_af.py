@@ -42,6 +42,9 @@ class Camera:
         self.files = {}
         self.fail_write = False
         self.clock = 800000
+        self.fb = FB
+        self.flushes = []
+        self.cleans = []
         self.services = {0x1002c20c, 0x1002c1e4, 0x102c63d4, 0x102c63fe, 0x102c644a, 0x102c647a,
                          0x101d6708, 0x1045d964, 0x1044b652, 0x1021553e, 0x1044ddf2,
                          0x10323e50, 0x10323dd4, 0x1032a6e8, 0x1044c1dc,
@@ -91,7 +94,11 @@ class Camera:
         elif pc == 0x1044b652:
             result = DIM
         elif pc == 0x1021553e:
-            result = FB
+            result = self.fb
+        elif pc == 0x1044ddf2:
+            self.flushes.append(x)
+        elif pc == 0x1002c1e4:
+            self.cleans.append((x, y))
         elif pc == 0x10198a48:
             self.write(x, bytes(self.read(y, n)))
         u.reg_write(R, result)
@@ -298,16 +305,41 @@ def test_lens_limits_persist_and_lcd_cleanup():
     m.put(0xc1823da0, 7)
     p = FB+(438*720+240)*4
     m.put(p+4, 0xffe8e8e8)  # stock pixel in the same color as our ruler
+    m.flushes.clear(); m.cleans.clear()
     m.call(OSD)
     assert m.get(p)==0xffff4040
+    assert m.flushes == []
+    assert len(m.cleans) == 1 and m.cleans[0][1] < 40960
+    # Unchanged repeat call -> zero cleans.
+    m.cleans.clear()
+    m.call(OSD)
+    assert m.cleans == []
+    # Real-HW cached LCD FB alias 0x35a5f200 -> accepted and cleaned locally.
+    fb_hw = 0x35a5f200
+    m.u.mem_map(fb_hw & ~0xfff, (720 * 480 * 4 + 0x2000 + 0xfff) & ~0xfff)
+    m.fb = fb_hw
+    p_hw = fb_hw+(438*720+240)*4
+    m.cleans.clear()
+    m.call(OSD)
+    assert m.get(p_hw)==0xffff4040
+    assert len(m.cleans) == 1 and m.cleans[0][1] < 40960
+    m.cleans.clear()
+    m.call(OSD)
+    assert m.cleans == []
+    m.fb = FB
     m.put(lens+8, 700, 3500, 1000, 1)
     m.clock += 500000
+    m.cleans.clear()
     m.call(OSD)
     assert m.get(p+168*4)==0xff60ff80
     assert m.get(p-8*720*4+(248+30)*4)==0xffe8e8e8  # top bar of 3 in 3.5 m
+    assert len(m.cleans) == 1 and m.cleans[0][1] < 40960
     m.put(0x20145200, 0)
+    m.cleans.clear()
     m.call(OSD)
     assert m.read(p, 320*4)==words(0, 0xffe8e8e8)+bytes(318*4)
+    assert len(m.cleans) == 1 and m.cleans[0][1] < 40960
+    assert m.flushes == []
     assert m.call("b3_action", m.q, 5)
 
 

@@ -1022,11 +1022,12 @@ class LivePhotoTests(unittest.TestCase):
         u = camera.u
         u.mem_map(0x20144000, 0x2000)
         fb = 0xC6000000
+        fb_hw = 0x35A5F200
         u.mem_map(fb, 720 * 480 * 4)
+        u.mem_map(fb_hw & ~0xFFF, (720 * 480 * 4 + 0x2000 + 0xFFF) & ~0xFFF)
         dim = SCRATCH + 0x7000
         handle = 0x55
         u.mem_write(0x20145200, struct.pack("<I", 1))
-        u.mem_write(0x20144110, struct.pack("<I", 1))
         u.mem_write(0xC1825B01, b"\0")
         u.mem_write(0xC1823DA0, struct.pack("<I", handle))
         u.mem_write(dim, struct.pack("<I", 720 | (480 << 16)))
@@ -1034,42 +1035,129 @@ class LivePhotoTests(unittest.TestCase):
         neighbor = fb + (45 * 720 + 50) * 4
         u.mem_write(neighbor, struct.pack("<I", 0xFF48FF80))
         flushes = []
+        cleans = []
+        cur_fb = [fb]
         camera.calls[0x1044B652] = lambda a: dim
-        camera.calls[0x1021553E] = lambda h: fb if h == handle else 0
+        camera.calls[0x1021553E] = lambda h: cur_fb[0] if h == handle else 0
         camera.calls[0x1044DDF2] = lambda a: flushes.append(a) or 0
+        camera.calls[0x1002C1E4] = lambda addr, n: cleans.append((addr, n)) or 0
         osd_fn = camera.f["functions"]["lp_osd"]
-        # Mode OFF -> no draw, no flush.
+        # Mode OFF -> no draw, no flush, no clean.
         camera.call(osd_fn, camera.state, check_abi=True)
         self.assertEqual(flushes, [])
-        # Mode LIVE -> green badge drawn at (70..83, 41..54).
+        self.assertEqual(cleans, [])
+        # Mode LIVE -> green badge drawn at (70..83, 41..54), localized clean < 40 KiB.
         camera.set("mode", LIVE)
         camera.call(osd_fn, camera.state, check_abi=True)
-        self.assertEqual(len(flushes), 1)
+        self.assertEqual(flushes, [])
+        self.assertEqual(len(cleans), 1)
+        self.assertLess(cleans[0][1], 40960)
         center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
         self.assertEqual(center, 0xFF48FF80)
-        # Mode PROBE -> cyan badge.
+        # Unchanged repeat call -> zero cleans.
+        cleans.clear()
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(cleans, [])
+        # Real-HW cached LCD FB alias 0x35a5f200 -> accepted and cleaned locally.
+        cur_fb[0] = fb_hw
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(cleans), 1)
+        self.assertLess(cleans[0][1], 40960)
+        self.assertEqual(struct.unpack("<I", u.mem_read(fb_hw + (47 * 720 + 76) * 4, 4))[0], 0xFF48FF80)
+        cleans.clear()
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(cleans, [])
+        # Switch back to RAM FB, mode PROBE -> cyan badge.
+        cur_fb[0] = fb
         camera.set("mode", PROBE)
         camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(cleans), 1)
         center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
         self.assertEqual(center, 0xFF48E0FF)
         # Step busy -> amber badge.
+        cleans.clear()
         camera.set("step", 2)
         camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(cleans), 1)
         center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
         self.assertEqual(center, 0xFFFFC820)
         # EVF active -> no-op.
         u.mem_write(0xC1825B01, b"\1")
-        before = len(flushes)
+        cleans.clear()
         camera.call(osd_fn, camera.state, check_abi=True)
-        self.assertEqual(len(flushes), before)
-        # LCD back, mode OFF -> clears badge without touching pc_icon neighbor.
+        self.assertEqual(cleans, [])
+        # LCD back, mode OFF -> clears both FBs without touching pc_icon neighbor.
         u.mem_write(0xC1825B01, b"\0")
         camera.set("step", 0)
         camera.set("mode", OFF)
         camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(cleans), 1)
+        self.assertLess(cleans[0][1], 40960)
         center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
         self.assertEqual(center, 0)
         self.assertEqual(struct.unpack("<I", u.mem_read(neighbor, 4))[0], 0xFF48FF80)
+        cur_fb[0] = fb_hw
+        cleans.clear()
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(cleans), 1)
+        self.assertEqual(struct.unpack("<I", u.mem_read(fb_hw + (47 * 720 + 76) * 4, 4))[0], 0)
+        cleans.clear()
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(cleans, [])
+        self.assertEqual(flushes, [])
+
+    def test_lp_export_lplog(self):
+        camera = Camera()
+        u = camera.u
+        u.mem_write(0xC180FFE4, b"\1")
+        camera.set("mode", LIVE)
+        camera.set("installed", 1)
+        camera.set("step", 3)
+        camera.set("result", RESULT["saved"])
+        camera.set("hold", 1)
+        camera.set("owned", 2)
+        camera.set("sessions", 5)
+        camera.set("saved", 4)
+        camera.set("fps10", 241)
+        camera.set("id1d", 0xC4000000)
+        camera.set("id2e", 0xC5000000)
+        camera.set("id34", 0xD5000000)
+        camera.set("fed", 72)
+        camera.set("real", 70)
+        camera.set("au_count", 68)
+        camera.set("copy_errors", 1)
+        camera.set("error", 7)
+        # Populate 70 wrapped trace entries (indices 0..69 -> ring wraps over last 64: 6..69).
+        th_addr = camera.state + camera.f["fields"]["trace_head"]
+        tr_addr = camera.state + camera.f["fields"]["trace"]
+        u.mem_write(th_addr, struct.pack("<4I", 0, 70, 0, 0))
+        for seq in range(70):
+            idx = seq & 511
+            entry = (seq + 1, 1000 + seq, 0xAA00 + seq, seq, seq * 2, seq * 3, 0, 0)
+            u.mem_write(tr_addr + idx * 32, struct.pack("<8I", *entry))
+        log_path = camera.f["log_path"]
+        rc = camera.call(camera.f["functions"]["lp_export"], camera.state, log_path, check_abi=True)
+        self.assertEqual(rc, 1)
+        data = camera.files["A:\\ZFC\\LPLOG.BIN"]
+        self.assertEqual(len(data), 2176)
+        w = struct.unpack("<" + "I" * (2176 // 4), data)
+        self.assertEqual(w[0], 0x314C504C)
+        self.assertEqual(w[1], 1)
+        self.assertEqual(w[2], 2176)
+        self.assertEqual(w[3:20], (LIVE, 1, 3, RESULT["saved"], 1, 2, 5, 4, 241,
+                                    0xC4000000, 0xC5000000, 0xD5000000, 72, 70, 68, 1, 7))
+        self.assertEqual(w[22], 70)
+        self.assertEqual(w[23], 64)
+        h = 0
+        for i, val in enumerate(w):
+            if i != 31:
+                h = ((h * 33) ^ val) & 0xFFFFFFFF
+        self.assertEqual(w[31], h)
+        # Verify chronological ordering of the last 64 trace records (seq 6..69).
+        for i in range(64):
+            seq = 6 + i
+            rec = w[32 + i * 8 : 32 + (i + 1) * 8]
+            self.assertEqual(rec, (seq + 1, 1000 + seq, 0xAA00 + seq, seq, seq * 2, seq * 3, 0, 0))
 
     def test_chained_leave_hook_with_precapture(self):
         from zfc_prism.loader import precapture as pre

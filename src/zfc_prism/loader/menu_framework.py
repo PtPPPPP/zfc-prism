@@ -499,6 +499,8 @@ def install_menu_framework(
         for en, zh in LP_LABELS:
             str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+        assert len(str_ptrs) == 317
+        str_ptrs.extend([lp_f["functions"]["lp_export"] | 1, lp_f["log_path"]])
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address

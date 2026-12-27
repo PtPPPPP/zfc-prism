@@ -43,6 +43,7 @@ CODE_LIMIT = 16384
 WIDTH, HEIGHT, STOP_MS = 1632, 1088, 500
 PROBE_PATH = b"A:\\WL_LIVE.YUV\0"
 CFG_PATH = b"A:\\ZFC\\LPV.BIN\0"
+LOG_PATH = b"A:\\ZFC\\LPLOG.BIN\0"
 CFG_MAGIC = 0x3150564C  # "LVP1"
 
 # Verified C 1.81 hook addresses.
@@ -103,7 +104,7 @@ WINDOWS = {
 
 EXPORTS = (
     "lp_init", "lp_frames", "lp_photo", "lp_encoder", "lp_closure",
-    "lp_merge", "lp_tick", "lp_select", "lp_status", "lp_busy", "lp_icon", "lp_osd",
+    "lp_merge", "lp_tick", "lp_select", "lp_status", "lp_busy", "lp_icon", "lp_osd", "lp_export",
 )
 FIELDS = (
     "callback", "probe_path", "cfg_path", "pre_mode_ptr", "cfg",
@@ -277,6 +278,7 @@ def install(plan, compiled: dict, *, alone: bool = True, pre_mode_ptr: int = 0, 
     state_in = constant("r0", state)
     probe_path = plan.alloc(PROBE_PATH, name="lp_probe_path")
     cfg_path = plan.alloc(CFG_PATH, name="lp_cfg_path")
+    log_path = plan.alloc(LOG_PATH, name="lp_log_path")
     callback = stub("callback", f"""
         mov r2,r1; mov r1,r0; {state_in}
         {constant('r12', f['lp_encoder'] | 1)} bx r12;
@@ -381,6 +383,7 @@ def install(plan, compiled: dict, *, alone: bool = True, pre_mode_ptr: int = 0, 
         callback=callback,
         cfg_path=cfg_path,
         probe_path=probe_path,
+        log_path=log_path,
         boot=boot,
         revision=compiled["revision"],
     )

@@ -372,6 +372,8 @@ static void skin_row(struct zfc_menu_box *m,U i,int zh) {
 #define LP_STATE(m)     str_ptr(m, 304u)
 #define LP_SELECT_FN(m) str_ptr(m, 305u)
 #define LP_STATUS_FN(m) str_ptr(m, 306u)
+#define LP_EXPORT_FN(m) str_ptr(m, 317u)
+#define LP_LOG_PATH(m)  str_ptr(m, 318u)
 #define LP_MODE_OFF     132u
 #define LP_ROW_ID       0x245au
 #endif
@@ -1147,6 +1149,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             view_export(&m->view);
 #endif
 #endif
+#ifdef LIVE_PHOTO
+            ((U(*)(U, U))(uintptr_t)LP_EXPORT_FN(m))(LP_STATE(m), LP_LOG_PATH(m));
+#endif
             m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
             m->export_done = 1u;
             m->status_page[1] = PTR(m->root_page);
@@ -1334,6 +1339,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
         return_to_parent(m, m->picker_page);
     } else if (page_idx == STATUS_PAGE) {
         if (row == 4u) {
+#ifdef LIVE_PHOTO
+            ((U(*)(U, U))(uintptr_t)LP_EXPORT_FN(m))(LP_STATE(m), LP_LOG_PATH(m));
+#endif
             m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
             m->export_done = 1u;
             open_ext_page(m, STATUS_PAGE, m->status_page, STATUS_ID_BASE + 4u);

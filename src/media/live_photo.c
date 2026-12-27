@@ -1087,22 +1087,108 @@ u32 lp_icon(struct live *s) {
     return LP_LOAD(s->mode) && lp_status(s) != 3u;
 }
 
+static int lp_osd_fb_ok(u32 fb) {
+    u32 sz = 720u * 480u * 4u;
+    return (fb >= 0x34000000u && fb <= 0x3a400000u - sz) ||
+           (fb >= 0xc0000000u && fb <= 0xf0000000u - sz);
+}
+
+// Read-only diagnostic export (A:\ZFC\LPLOG.BIN, 2,176 B) invoked from Status/Export.
+u32 lp_export(struct live *s, u32 log_path) {
+    if (!s || !log_path || !LP_BYTE(0xc180ffe4u)) return 0u;
+    u32 raw = lp_heap(LP_LOG_BYTES + 64u);
+    if (!raw) return 0u;
+    u32 *w = (u32 *)(uintptr_t)((raw + 63u) & ~63u);
+    lp_zero(w, LP_LOG_BYTES);
+
+    u32 total = LP_LOAD(s->trace_head[1]);
+    if (total > LP_TRACE_ENTRIES) total = LP_TRACE_ENTRIES;
+    u32 count = total > LP_LOG_TRACE_MAX ? LP_LOG_TRACE_MAX : total;
+    u32 head_seq = LP_LOAD(s->trace_head[1]);
+    u32 start = head_seq - count;
+
+    w[0] = LP_LOG_MAGIC;
+    w[1] = 1u;
+    w[2] = LP_LOG_BYTES;
+    w[3] = LP_LOAD(s->mode);
+    w[4] = LP_LOAD(s->installed);
+    w[5] = LP_LOAD(s->step);
+    w[6] = LP_LOAD(s->result);
+    w[7] = LP_LOAD(s->hold);
+    w[8] = LP_LOAD(s->owned);
+    w[9] = s->sessions;
+    w[10] = s->saved;
+    w[11] = s->fps10;
+    w[12] = s->id1d;
+    w[13] = s->id2e;
+    w[14] = s->id34;
+    w[15] = s->fed;
+    w[16] = s->real;
+    w[17] = LP_LOAD(s->au_count);
+    w[18] = s->copy_errors;
+    w[19] = LP_LOAD(s->error);
+    w[20] = lp_status(s);
+    w[21] = (u32)lp_pre_active(s);
+    w[22] = head_seq;
+    w[23] = count;
+    w[24] = LP_PROFILE | ((u32)LP_PHASE << 8) | ((u32)LP_KEEP_P3 << 16) | ((u32)LP_BYTE(LP_ENC) << 24);
+    w[25] = s->osd_fb[0];
+    w[26] = s->osd_draws;
+
+    for (u32 i = 0u; i < count; i++) {
+        u32 idx = (start + i) & (LP_TRACE_ENTRIES - 1u);
+        u32 *src = s->trace + idx * 8u;
+        u32 *dst = w + 32u + i * 8u;
+        for (u32 k = 0u; k < 8u; k++) dst[k] = src[k];
+    }
+
+    u32 h = 0u;
+    for (u32 i = 0u; i < LP_LOG_BYTES / 4u; i++) {
+        if (i != 31u) h = h * 33u ^ w[i];
+    }
+    w[31] = h;
+
+    u32 fd = lp_file_open((const char *)(uintptr_t)log_path, 0x301u);
+    if ((int)fd < 0) {
+        lp_release(raw);
+        return 0u;
+    }
+    u32 done = 0u;
+    lp_clean(w, LP_LOG_BYTES);
+    __asm__ volatile("dsb sy" ::: "memory");
+    u32 rc = LP_FW(LP_FN_FILE_WRITE, u32, u32, void *, u32, u32 *)(fd, w, LP_LOG_BYTES, &done);
+    u32 crc = lp_file_close(fd);
+    lp_release(raw);
+    return (!crc && !rc && done == LP_LOG_BYTES) ? 1u : 0u;
+}
+
 // LCD-only Live Photo badge at (70, 41), 14x14 concentric ring + center dot.
-// Clear only pixels carrying our previous osd_color so neighbor icons stay intact.
+// Skip unchanged draws and clean only the 14-row badge band (< 40 KiB).
 void lp_osd(struct live *s) {
     u32 on = lp_icon(s);
-    if ((!on && !s->osd_color) || LP_BYTE(0xc1825b01u)) return;
-    u32 live = LP_WORD(0x20145200u) & LP_WORD(0x20144110u) & 1u;
-    if (!live && !s->osd_color) return;
+    int has_any = (s->osd_color || s->osd_fb[0] || s->osd_fb[1]);
+    if ((!on && !has_any) || LP_BYTE(0xc1825b01u)) return;
+    u32 live = LP_WORD(0x20145200u) & 1u;
+    if (!live && !has_any) return;
     u32 dim = LP_FW(0x1044b652u, u32, u32)(0u), handle = LP_WORD(0xc1823da0u);
     if (!dim || LP_WORD(dim) != (720u | (480u << 16)) || !handle) return;
     u32 fb = LP_FW(0x1021553eu, u32, u32)(handle);
-    if (fb < 0xc0000000u || fb > 0xe0000000u - 720u * 480u * 4u ||
+    if (!lp_osd_fb_ok(fb) ||
         handle != LP_WORD(0xc1823da0u) || LP_BYTE(0xc1825b01u))
         return;
     u32 color = (!live || !on) ? 0u :
                 (lp_status(s) == 2u ? 0xffffc820u :
                 (LP_LOAD(s->mode) == LP_LIVE ? 0xff48ff80u : 0xff48e0ffu));
+    int m0 = (s->osd_fb[0] == fb), m1 = (s->osd_fb[1] == fb);
+    if (!color && !m0 && !m1) return;
+    u32 slot = m0 ? 0u : m1 ? 1u : (!s->osd_fb[0] ? 0u : !s->osd_fb[1] ? 1u : (s->osd_next & 1u));
+    u32 old_col = (m0 || m1) ? s->osd_col[slot] : 0u;
+    if ((m0 || m1) && old_col == color) {
+        if (!color) return;
+        volatile u32 *base = (volatile u32 *)(uintptr_t)fb;
+        if (base[47u * 720u + 76u] == color && base[41u * 720u + 76u] == color) return;
+    }
+    int dirty = 0;
     for (u32 y = 0u; y < 14u; y++) {
         int dy = (int)y - 6;
         for (u32 x = 0u; x < 14u; x++) {
@@ -1110,13 +1196,23 @@ void lp_osd(struct live *s) {
             int d2 = dx * dx + dy * dy;
             int draw = (d2 >= 25 && d2 <= 36) || (d2 <= 4);
             volatile u32 *p = (volatile u32 *)(uintptr_t)fb + (41u + y) * 720u + 70u + x;
+            u32 cur = *p;
             if (draw) {
-                if (*p == s->osd_color || !*p) *p = color;
-            } else if (s->osd_color && *p == s->osd_color) {
+                if ((cur == old_col || !cur) && cur != color) { *p = color; dirty = 1; }
+            } else if (old_col && cur == old_col) {
                 *p = 0u;
+                dirty = 1;
             }
         }
     }
-    s->osd_color = color;
-    LP_FW(0x1044ddf2u, void, u32)(0u);
+    s->osd_fb[slot] = color ? fb : 0u;
+    s->osd_col[slot] = color;
+    s->osd_next = color ? (slot ^ 1u) : slot;
+    s->osd_color = (s->osd_col[0] || s->osd_col[1]) ?
+                   (color ? color : (s->osd_col[0] ? s->osd_col[0] : s->osd_col[1])) : 0u;
+    if (dirty) {
+        lp_clean((const void *)(uintptr_t)(fb + (41u * 720u + 64u) * 4u), 13u * 720u * 4u + 128u);
+        __asm__ volatile("dsb sy" ::: "memory");
+        s->osd_draws++;
+    }
 }

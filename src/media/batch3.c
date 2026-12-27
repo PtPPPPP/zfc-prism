@@ -24,8 +24,10 @@ struct batch {
     u8 scratch[F5_SCRATCH];
     u8 *pixels;
     u32 pixels_cap;
+    u32 last_sig[2];
 };
 _Static_assert(offsetof(struct batch,count)==16 && offsetof(struct batch,lens)==68,"strip and menu ABI");
+_Static_assert(offsetof(struct batch,nroi)==1344,"batch nroi");
 _Static_assert(sizeof(struct batch)<=0x6000,"WLCP state");
 
 static u32 now(void) {
@@ -200,11 +202,12 @@ u32 b3_drive(struct batch *q,const u32 *cmd) {
     return 1;
 }
 
-// LCD ruler. Touch only transparent pixels and clear our own marks on exit.
+// LCD ruler. Touch only transparent pixels, skip unchanged draws, and clean only
+// the 12-row ruler band (34,560 B) instead of flushing the full 3 MiB D-cache.
 void b3_overlay(struct batch *q) {
     struct focus *f=&q->lens;
     if ((!f->drawn[0] && !f->drawn[1] && (!q->focus || !f->in.serial)) || BYTE(0xc1825b01)) return;
-    u32 live=WORD(0x20145200)&WORD(0x20144110)&1,t=now();
+    u32 live=WORD(0x20145200)&1,t=now();
     struct lens *l=&f->in;
     if (!live || !q->focus || !l->serial || !l->scale || l->scale>0xffffff || l->position>l->scale)
         f->visible=0;
@@ -219,27 +222,44 @@ void b3_overlay(struct batch *q) {
     u32 dim=FW(0x1044b652,u32,u32)(0),handle=WORD(0xc1823da0);
     if (!dim || WORD(dim)!=(720u|(480u<<16)) || !handle) return;
     u32 fb=FW(0x1021553e,u32,u32)(handle);
-    if (fb<0xc0000000 || fb>0xf0000000-720*480*4 || handle!=WORD(0xc1823da0) || BYTE(0xc1825b01)) return;
-    u32 slot=f->drawn[0] && f->drawn[0]!=fb;
+    u32 sz=720u*480u*4u;
+    int ok_fb=(fb>=0x34000000u && fb<=0x3a400000u-sz) || (fb>=0xc0000000u && fb<=0xf0000000u-sz);
+    if (!ok_fb || handle!=WORD(0xc1823da0) || BYTE(0xc1825b01)) return;
+    u32 slot=(f->drawn[0]==fb) ? 0u : (f->drawn[1]==fb) ? 1u : (f->drawn[0] ? 1u : 0u);
     u32 old=f->drawn[slot]==fb;
     if (!old && !f->visible) return;
     struct limit *p=lookup(f,0);
     u32 pos=f->visible?l->position*240/l->scale:0;
     u32 near=p && p->near?(p->near-1)*240/l->scale:0;
     u32 far=p && p->far?(p->far-1)*240/l->scale:240;
+    u32 sig=0u;
+    if (f->visible) {
+        sig=0x80000000u ^ (f->alert<<24) ^ (pos<<16) ^ (near<<8) ^ far ^ (l->distance_mm*2654435761u);
+        if (!sig) sig=1u;
+        if (old && q->last_sig[slot]==sig) {
+            u32 expected=f->alert?0xffff4040u:0xff60ff80u;
+            if (((volatile u32 *)fb)[(430u+8u)*720u+240u+pos]==expected) return;
+        }
+    }
+    int dirty=0;
     for (u32 y=0;y<12;y++) for (u32 x=0;x<320;x++) {
         volatile u32 *a=(u32 *)fb+(430+y)*720+240+x;
         u32 bit=1u<<(x&31), *mask=f->painted[slot]+y*10+x/32;
-        if (old && (*mask&bit) && (*a==0xffe8e8e8 || *a==0xffff4040 || *a==0xff60ff80)) *a=0;
+        u32 cur=*a;
+        if (old && (*mask&bit) && (cur==0xffe8e8e8 || cur==0xffff4040 || cur==0xff60ff80)) {
+            *a=0; cur=0; dirty=1;
+        }
         *mask&=~bit;
-        if (*a || !f->visible) continue;
+        if (cur || !f->visible) continue;
         int mark=x<=240 ? (y==8 || (y>=5 && x%24==0) || x==pos || x==near || x==far) :
                           (x>=248 && distance_pixel(x-248,y,l->distance_mm));
         if (mark) {
             *a=f->alert?0xffff4040:(x==pos?0xff60ff80:0xffe8e8e8);
             *mask|=bit;
+            dirty=1;
         }
     }
     f->drawn[slot]=f->visible?fb:0;
-    FW(0x1044ddf2,void,u32)(0);
+    q->last_sig[slot]=f->visible?sig:0;
+    if (dirty) cache(fb+430u*720u*4u,12u*720u*4u,1);
 }

@@ -55,7 +55,7 @@ struct capture_source {
 struct queue {
     // Controller configuration and passive counters survive batch reset.
     u32 mode, path, measured, events, sw0, icon, limit, guard;
-    u32 sdk, callback, pending, pad[5], cfg[16];
+    u32 sdk, callback, pending, icon_fb[2], icon_col[2], icon_meta, cfg[16];
     u32 magic, phase, epoch, origin, window, arena, stride, edge;
     u32 count, retired, cached, dropped, saved, cancelled, post, fault;
     u32 active, lock, worker, expected, sealed_at, cursor, active_limit, media;
