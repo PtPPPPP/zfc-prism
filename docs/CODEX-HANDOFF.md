@@ -9,6 +9,14 @@
 - **实机复测顺序** 先用 XPAN 切换 LCD/EVF，开关直方图，切换 NP3 后连续半按，记录遮罩、卡顿或灰屏。再关闭 M17 第 1 档，开启实况拍摄两次，检查两份新文件和旧照片均可读。若提示重启，先导出日志。
 - **取证** 在「状态 → 导出数据」后留存 `WL.LOG`、`VIEWLOG.BIN` 和 `LPLOG.BIN`。EVF 遮罩路径有调用时 VIEWLOG 应为 128 B。下一次部署前归档新日志，保留 `WL.32P` 和 `*.32L`。
 
+## 2026-12-27 · USB-C 实机半自动测试工具（供 Codex 共用）
+- 新增无损 `libgphoto2` 实机测试套件（纯标准库 Python、零第三方依赖，不删卡内文件、不发未文档化指令）：[USB-HW-TEST.md](USB-HW-TEST.md)、`tools/usb_hw_probe.c`（`-Wall -Werror -std=c11`）、`tools/usb_hw_test.py`、`tests/test_usb_hw_test.py`（离线 3/3 通过）。
+- **实机验证**（直连 Nikon Z fc `V1.81` `04b0:044f`，当前卡包 `c7577c5b…` / `9ce2213`）：
+  - `hw-test-2`（20 LV + 5 AF + `DSC_8183..8184.JPG`）：基线 LV 中位 `24.6 ms` / p95 `34.9 ms`，AF 期间中位 `22.3 ms` / 最大 `34.1 ms`；色度 `73.89→71.84`（`af_grey_drops_gt30pct: []`）。
+  - `hw-test-2-repro`（15 LV + 3/3 AF `rc=0` + `DSC_8185.JPG`）：基线中位 `24.8 ms` / AF 中位 `24.2 ms`；色度 `43.11→43.15`（0 灰屏）。
+  - `DSC_8178..8185.JPG` 均为有效 `5568×2048` XPAN `mjpeg`/`yuvj422p`（`motion_photo_or_seft=false`）；Nikon MTP/PTP 隐藏 `ZFC/`（`zfc_dir_visible_over_ptp: false`）。
+- **Codex 命令**：`.venv/bin/python tools/usb_hw_test.py --out-dir outputs/phase4/live-photo/usb-test --lv-frames 15 --af-cycles 3 --capture 1`。EVF 肉眼观感与 `ZFC/VIEWLOG.BIN`/`LPLOG.BIN` 仍需人眼/直读 SD 卡。
+
 ## 2026-12-27 · `hw-test-1` 取证 + `fix/m15-evf-perf` / `fix/perf-livephoto-m17` 合并
 - **`hw-test-1` 只读取证**（`outputs/phase4/live-photo/hw-test-1/`）：`WL.LOG=S=01`、`LPV.BIN mode=0`、无 `WL_LIVE.YUV`/`LVP_*.JPG`（`DSC_8170..8177.JPG` 全为 `5568×2048` 普通 XPAN JPEG）；`VIEWLOG.BIN` 为 12-24 旧导出（`seen_screens=0x1`, `last_fb=0x35a5f200`, `render_calls=122`, `fail_stage=0`）；当时 `PRECFG.BIN mode=1`、`FXCFG.BIN np3=4` (`pale-tale`)。
 - **合并修复**（`30ee767` + `1ec06f9`）：
