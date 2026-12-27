@@ -1,5 +1,12 @@
-# Nikon Z fc C 1.81 · 性能/M17/NP3/EVF 联合修复全合包（待实机复测）
+# Nikon Z fc C 1.81 · 六项修复全合包已写卡，待实机复测
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。
+
+## 2026-12-27 · 六项修复与写卡（main · `0b4179f`，基线 `49041a9`）
+- 新全合包 `outputs/phase4/live-photo/with-full/WL.PAT`，659,184 B，92 处编辑，SHA-256 `c7577c5bd333f189ddfa47ffd0bfa174129fab30ae191f315197a8486726226f`。测试卡 `5AD1-6B03` 旧包 `WL.32P`，五份诊断隔离为 `*.32L`，无旧 WL.LOG。只读重挂后 166 个文件哈希及新旧包 cmp 通过，已卸载。归档见 `outputs/phase4/live-photo/before-six-fixes-49041a9/`。
+- [Live Photo](LIVE-PHOTO.md) 增加 DMA 全范围检查、独占创建、超时后台恢复、探测写入失败处理。NP3 选择与写表共用非阻塞锁，争用时保留原选择。[M15](M15-VIEW.md) 静止边带分批检查、监看图按行清洗。
+- `fast_gate.py` 六个目标均通过。live-photo 46 项及 20 个子测试、4 次冷启动，另有 M15 20、fn-lut 87、M17 36、M18 16（3 条警告）、Batch 3 8，均无跳过。全合包通过静态检查、Unicorn 与 QEMU，`WL.LOG=S=01`，`unmodeled=copy_reject=0`。文件独占创建在模拟 FAT32 上验证，实机 exFAT 待验。
+- **实机复测顺序** 先用 XPAN 切换 LCD/EVF，开关直方图，切换 NP3 后连续半按，记录遮罩、卡顿或灰屏。再关闭 M17 第 1 档，开启实况拍摄两次，检查两份新文件和旧照片均可读。若提示重启，先导出日志。
+- **取证** 在「状态 → 导出数据」后留存 `WL.LOG`、`VIEWLOG.BIN` 和 `LPLOG.BIN`。EVF 遮罩路径有调用时 VIEWLOG 应为 128 B。下一次部署前归档新日志，保留 `WL.32P` 和 `*.32L`。
 
 ## 2026-12-27 · `hw-test-1` 取证 + `fix/m15-evf-perf` / `fix/perf-livephoto-m17` 合并
 - **`hw-test-1` 只读取证**（`outputs/phase4/live-photo/hw-test-1/`）：`WL.LOG=S=01`、`LPV.BIN mode=0`、无 `WL_LIVE.YUV`/`LVP_*.JPG`（`DSC_8170..8177.JPG` 全为 `5568×2048` 普通 XPAN JPEG）；`VIEWLOG.BIN` 为 12-24 旧导出（`seen_screens=0x1`, `last_fb=0x35a5f200`, `render_calls=122`, `fail_stage=0`）；当时 `PRECFG.BIN mode=1`、`FXCFG.BIN np3=4` (`pale-tale`)。
@@ -10,7 +17,6 @@
   4. **诊断导出**：新增只读 `A:\ZFC\LPLOG.BIN`（2,176 B，`LPL1` 魔数，挂「状态 → 导出数据」，0 热路径开销）；`VIEWLOG.BIN` 有 EVF 遮罩提交时扩至 128 B。
 - **最终全合包**：`outputs/phase4/live-photo/with-full/WL.PAT`（**`658,416` B**，**`92` 编辑**，SHA-256 `14ae3f06e3474fc5875ffdb280a79b1ec07949b2e278bbb2368a9c7fa3da649b`）；独立包 `38,840` B（`11476dff…`）。
 - **验证**（全部 0 跳过、`WL.LOG=S=01`、`unmodeled=copy_reject=0`）：`m15` `201,820` B（L2 `19` + QEMU `1`）；`m17` `39,460` B / 合包 `592,520` B（`36` + `3/3`）；`batch3` `142,456` B / 合包 `619,160` B（`8` + `3/3`）；`live-photo`（`39` + `14 subtests` + `4/4`、`m17_mutex_verified: true`）；`fn-lut` `476,240` B（`86` + `7`）；`m18` `87,160` B（`84c8f042…` 不变，`16` + `2/2`）。**`camera_verified: false`**。
-- **下一轮实机检查**：测试卡 `5AD1-6B03` 复测后进入「状态 → 导出数据」以同时导出最新 `VIEWLOG.BIN`（EVF 字段）与 `LPLOG.BIN`（Live Photo 状态及最近 64 条 trace）。
 
 ## 2026-12-27 · M15 画幅/EVF 修复合并 + Live Photo 全合包（Phase 2）
 - 合并 `fix/m15-aspect-evf` (`aaa456f`) 与 `feat/live-photo` (`3cd268f`) 至 `main`；修正 M15 新增 5 处挂点后的编辑数断言（`fn-lut` `68→73`、`m18` `70→75`、`m17` `70→75`、`batch3` `75→80`）及 `FROZEN[0]` (`498a50c2…`)；`m18`/`m17`/`batch3` 独立包哈希不变。
