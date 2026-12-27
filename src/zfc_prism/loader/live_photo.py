@@ -22,7 +22,16 @@ import subprocess
 import tempfile
 
 from ..assembly import assemble, constant, disassemble, invoke, jump
+from ..platform.fonts import hans_codepoints, missing_hans_glyphs
 from . import imu_embed as imu
+
+LABELS = (
+    ("Live Photo", "实况照片"),
+    ("Off", "关闭"),
+    ("Probe", "仅测试"),
+    ("On", "开启"),
+    ("Restart", "重启相机"),
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "src/media/live_photo.c"
@@ -94,7 +103,7 @@ WINDOWS = {
 
 EXPORTS = (
     "lp_init", "lp_frames", "lp_photo", "lp_encoder", "lp_closure",
-    "lp_merge", "lp_tick", "lp_select", "lp_status", "lp_busy", "lp_icon",
+    "lp_merge", "lp_tick", "lp_select", "lp_status", "lp_busy", "lp_icon", "lp_osd",
 )
 FIELDS = (
     "callback", "probe_path", "cfg_path", "pre_mode_ptr", "cfg",
@@ -161,6 +170,9 @@ def check(stock: bytes) -> None:
         off = site - base
         if stock[off:off + len(raw)] != raw:
             raise ValueError(f"C 1.81 hook site mismatch at {site:#x}")
+    miss = missing_hans_glyphs("".join(zh for _, zh in LABELS), hans_codepoints(stock))
+    if miss:
+        raise ValueError(f"Missing HANS_FONT=2 glyphs in Live Photo labels: {miss}")
 
 
 def compile_kernel(out: Path | None = None) -> dict:
@@ -248,7 +260,7 @@ def compile_kernel(out: Path | None = None) -> dict:
     )
 
 
-def install(plan, compiled: dict, *, alone: bool = True, pre_mode_ptr: int = 0):
+def install(plan, compiled: dict, *, alone: bool = True, pre_mode_ptr: int = 0, defer_boot: bool = False):
     """Install Live Photo code, 64B-aligned state, boot hook, and C 1.81 hooks."""
     text = compiled["code"]
     code = plan.alloc(bytes.fromhex(text) if isinstance(text, str) else text, name="lp_kernel")
@@ -284,7 +296,8 @@ def install(plan, compiled: dict, *, alone: bool = True, pre_mode_ptr: int = 0):
         {constant('r2', pre_mode_ptr)} {invoke(f['lp_init'])}
         pop {{r4,pc}};
     """)
-    plan.on_load(boot)
+    if not defer_boot:
+        plan.on_load(boot)
 
     armed = f"{constant('r12', state + fields['armed'])} ldr.w r12,[r12]; cmp.w r12,#0;"
 

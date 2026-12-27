@@ -53,8 +53,8 @@ def check_stock(image):
 
 
 def check_overlap(edits):
-    if len(edits) != 68:
-        raise ValueError("Expected all 68 Fn edits")
+    if len(edits) != 73:
+        raise ValueError("Expected all 73 Fn edits")
     for a, stock in HOOKS.items():
         for e in edits:
             if e.address < a + len(stock) and a < e.address + len(e.replacement):

@@ -448,14 +448,17 @@ def install_menu_framework(
         for en, zh in LABELS:
             str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+        lp_f = plan.features.get("live_photo")
+        cap_ids = tuple(range(0x2447, 0x244E)) + ((0x245A,) if lp_f else ())
+        ncap = len(cap_ids)
         layout = _make_leaf_layout(plan, im, "capture_layout", 273, 0x244E)
-        geom = _make_geom(plan, "capture", visible=7, label_x1=398, val_x0=408)
-        events = plan.alloc(struct.pack("<7I", *([page_ev]*7)), name="capture_events")
+        geom = _make_geom(plan, "capture", visible=ncap, label_x1=398, val_x0=408)
+        events = plan.alloc(struct.pack(f"<{ncap}I", *([page_ev]*ncap)), name="capture_events")
         for i, flags in enumerate((0x1209, 0x3009)):
-            ctrls = _make_controls(plan, f"capture_c{i}", tuple(range(0x2447, 0x244E)),
+            ctrls = _make_controls(plan, f"capture_c{i}", cap_ids,
                                    ml.SCREEN_LABEL_SLOTS, ml.SCREEN_VALUE_SLOTS, flags)
             meta = _make_page_meta(plan, f"capture_m{i}", leaf_flags, geom, layout, ctrls,
-                                   events, 0x70007, ext_extra)
+                                   events, ncap * 0x10001, ext_extra)
             plan.put(menu_box + PAGE_OFFSET + 44 + i*4, struct.pack("<I", meta))
     if recipe:
         assert len(str_ptrs) == 173
@@ -485,6 +488,15 @@ def install_menu_framework(
         str_ptrs.extend([0] * (272-len(str_ptrs)))
         str_ptrs.extend([b3["state"], b3["b3_action"] | 1, page])
         for en, zh in LABELS:
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
+    lp_f = plan.features.get("live_photo")
+    if lp_f and capture:
+        from .live_photo import LABELS as LP_LABELS
+        assert len(str_ptrs) <= 304
+        str_ptrs.extend([0] * (304 - len(str_ptrs)))
+        str_ptrs.extend([lp_f["state"], lp_f["functions"]["lp_select"] | 1, lp_f["functions"]["lp_status"] | 1])
+        for en, zh in LP_LABELS:
             str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")

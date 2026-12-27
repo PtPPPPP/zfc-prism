@@ -1017,6 +1017,107 @@ class LivePhotoTests(unittest.TestCase):
             ([], [(0x041A0031, EVENT + 0x400)], PHOTO_ID),
         )
 
+    def test_lp_osd_badge_and_cleanup(self):
+        camera = Camera()
+        u = camera.u
+        u.mem_map(0x20144000, 0x2000)
+        fb = 0xC6000000
+        u.mem_map(fb, 720 * 480 * 4)
+        dim = SCRATCH + 0x7000
+        handle = 0x55
+        u.mem_write(0x20145200, struct.pack("<I", 1))
+        u.mem_write(0x20144110, struct.pack("<I", 1))
+        u.mem_write(0xC1825B01, b"\0")
+        u.mem_write(0xC1823DA0, struct.pack("<I", handle))
+        u.mem_write(dim, struct.pack("<I", 720 | (480 << 16)))
+        # Neighbor pixel inside pc_icon area (x=50, y=45) must stay untouched.
+        neighbor = fb + (45 * 720 + 50) * 4
+        u.mem_write(neighbor, struct.pack("<I", 0xFF48FF80))
+        flushes = []
+        camera.calls[0x1044B652] = lambda a: dim
+        camera.calls[0x1021553E] = lambda h: fb if h == handle else 0
+        camera.calls[0x1044DDF2] = lambda a: flushes.append(a) or 0
+        osd_fn = camera.f["functions"]["lp_osd"]
+        # Mode OFF -> no draw, no flush.
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(flushes, [])
+        # Mode LIVE -> green badge drawn at (70..83, 41..54).
+        camera.set("mode", LIVE)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(flushes), 1)
+        center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
+        self.assertEqual(center, 0xFF48FF80)
+        # Mode PROBE -> cyan badge.
+        camera.set("mode", PROBE)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
+        self.assertEqual(center, 0xFF48E0FF)
+        # Step busy -> amber badge.
+        camera.set("step", 2)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
+        self.assertEqual(center, 0xFFFFC820)
+        # EVF active -> no-op.
+        u.mem_write(0xC1825B01, b"\1")
+        before = len(flushes)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(flushes), before)
+        # LCD back, mode OFF -> clears badge without touching pc_icon neighbor.
+        u.mem_write(0xC1825B01, b"\0")
+        camera.set("step", 0)
+        camera.set("mode", OFF)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        center = struct.unpack("<I", u.mem_read(fb + (47 * 720 + 76) * 4, 4))[0]
+        self.assertEqual(center, 0)
+        self.assertEqual(struct.unpack("<I", u.mem_read(neighbor, 4))[0], 0xFF48FF80)
+
+    def test_chained_leave_hook_with_precapture(self):
+        from zfc_prism.loader import precapture as pre
+        s = shared()
+        plan = Plan(s["stock"], tail_base=TAIL, card=True)
+        lp.install(plan, s["compiled"], alone=False, defer_boot=True)
+        pre_state = plan.alloc(bytes(0x100))
+        pc_leave = plan.alloc(b"\x01\x20\x70\x47", is_code=True)  # movs r0,#1; bx lr
+        pc_ack = plan.alloc(b"\x70\x47", is_code=True)            # bx lr
+        # Stub precapture feature dict minimally to test LEAVE chaining bytes.
+        plan.features["precapture"] = dict(state=pre_state)
+        pre_calls = []
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        u.mem_map(0x10000000, 0x3000000)
+        u.mem_write(BASE, s["stock"])
+        u.mem_map(TAIL, 0x20000)
+        u.mem_map(0xC1800000, 0x2000000)
+        # Assemble the exact precapture LEAVE chain directly with our compiled lp_photo.
+        lp_f = plan.features["live_photo"]
+        from zfc_prism.assembly import assemble, constant, invoke, jump
+        stub = plan.address
+        asm = (
+            f"{constant('r0', lp_f['state'])} mov r1,r4; {invoke(lp_f['functions']['lp_photo'])}"
+            f"{constant('r0', pre_state)} mov r1,r4; {invoke(pc_leave)}"
+            f"push {{r0,r1}}; mov r1,r4; {constant('r0', 0x041A0031)}"
+            f"ldr r2,[r5,#0x14]; blx r2; pop {{r1,r2}};"
+            f"{constant('r0', pre_state)} {invoke(pc_ack)} {constant('lr', lp.LEAVE + 11)} bx lr;"
+        )
+        plan.alloc(assemble(asm, stub), is_code=True)
+        plan.edit(lp.LEAVE, jump(lp.LEAVE, stub, 10), "chained_leave", expected=bytes.fromhex(lp.SITES[lp.LEAVE]), is_code=True)
+        u.mem_write(TAIL, bytes(plan.tail))
+        for edit in plan.edits:
+            u.mem_write(BASE + edit.offset, edit.replacement)
+        u.mem_write(lp_f["state"] + s["fields"]["watch"], struct.pack("<I", 1))
+        u.mem_write(EVENT + 0x14, struct.pack("<I", 0x10101011))
+        u.mem_write(EVENT + 0x400 + 0xB0, struct.pack("<I", PHOTO_ID))
+        def on_code(uc, pc, size, _):
+            if pc == 0x10101010:
+                pre_calls.append(("stock", uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+        u.hook_add(UC_HOOK_CODE, on_code, begin=0x10101010, end=0x10101010)
+        u.reg_write(UC_ARM_REG_R4, EVENT + 0x400)
+        u.reg_write(UC_ARM_REG_R5, EVENT)
+        u.reg_write(UC_ARM_REG_SP, STACK)
+        u.emu_start(lp.LEAVE | 1, lp.LEAVE + 10, count=4000)
+        got_id = struct.unpack("<I", u.mem_read(lp_f["state"] + s["fields"]["photo_id"], 4))[0]
+        self.assertEqual((got_id, pre_calls), (PHOTO_ID, [("stock", 0x041A0031, EVENT + 0x400)]))
+
 
 if __name__ == "__main__":
     unittest.main()

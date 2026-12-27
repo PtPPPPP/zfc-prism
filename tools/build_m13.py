@@ -27,7 +27,7 @@ QEMU_TELEMETRY = ROOT.parent / "zfc-qemu/.local/verify-telemetry/eg1985_018100_t
 RESIDENT_SHA = "4e9abf07576c3547c634de0f5815df3b55b335523729310207d39a749225a8d7"
 
 
-def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False, feature_only=False, pre=False, batch3=False):
+def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, recipe=False, feature_only=False, pre=False, batch3=False, live_photo=False):
     if not feature_only:
         out.mkdir(exist_ok=True, parents=True)
         stock = FIRMWARE.read_bytes()
@@ -108,7 +108,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             *(("view_focal", "view_hist_allowed", "view_init", "view_action", "view_scope_render", "view_crop_jpeg", "view_exif_size", "view_main_size", "view_mask_overlay", "view_pb_preview", "view_pb_sof_match", "view_pb_small_dim") if view else ()),
         ),
         no_jump_tables=True,
-        defines=("CAPTURE_OPTIONS",) + extra + b3 + (("M17",) if pre else ()) if capture else (),
+        defines=("CAPTURE_OPTIONS",) + extra + b3 + (("M17",) if pre else ()) + (("LIVE_PHOTO",) if live_photo else ()) if capture else (),
     )
 
     if recipe:
@@ -136,7 +136,7 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             install(plan, installed["menu"])
         if recipe:
             r = plan.features["fn_recipe"]
-            assert len(plan.edits) - initial_edits == 52
+            assert len(plan.edits) - initial_edits == 57
             strip = fn_strip.install_fn_strip(
                 plan, ctx=r["ctx"], snapshot=r["fn_snapshot"], submit=r["fn_submit"],
                 label=r["fn_label"], kernel=strip_kernel, symbols=strip_symbols, extension_menu=True)
@@ -216,14 +216,14 @@ def build(out: Path = OUT, *, sound=False, view=False, fx=False, capture=False, 
             info["capture"]["cpu"] = m13_m["menu"]["funcs"]["capture_tick"] - menu_symbols["capture_tick"] - LINK_BASE
             if recipe:
                 native = {a for a in fn_strip.SITES if not 0x103C0000 <= a < 0x103E0000}
-                assert len(expected)==52 and len(native)==16 and expected.isdisjoint(native)
+                assert len(expected)==57 and len(native)==16 and expected.isdisjoint(native)
                 expected.update(native)
             assert len(patch.edits) == len(expected)
         assert {e.address for e in patch.edits} == expected
         info["sound"] = {k: v-LINK_BASE for k, v in plan.features["sound"].items()}
     if recipe:
         edits = sorted(patch.edits, key=lambda e: e.address)
-        assert len(edits) == 68
+        assert len(edits) == 73
         assert not any(0x103C0000 <= a < 0x103E0000 for a in native)
         for a, b in zip(edits, edits[1:]):
             assert a.address + len(a.replacement) <= b.address

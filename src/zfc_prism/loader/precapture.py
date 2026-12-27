@@ -138,7 +138,13 @@ def install(plan, kernel, symbols, standalone=None):
         {constant('r5',0xc18895a0)} mov r1,r4; {constant('r0',0x041a0030)}
         ldr r2,[r5,#0x14]; {constant('lr',ENTER+11)} bx r2;
     """)
+    lp_f = plan.features.get("live_photo")
+    lp_leave = (
+        f"{constant('r0', lp_f['state'])} mov r1,r4; {invoke(lp_f['functions']['lp_photo'])}"
+        if lp_f else ""
+    )
     hook(LEAVE, "leave", f"""
+        {lp_leave}
         {ctx} mov r1,r4; {invoke(f['pc_leave'])}
         push {{r0,r1}}; mov r1,r4; {constant('r0',0x041a0031)}
         ldr r2,[r5,#0x14]; blx r2; pop {{r1,r2}};

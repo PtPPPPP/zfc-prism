@@ -1052,13 +1052,16 @@ u32 lp_select(struct live *s, u32 mode) {
 }
 
 void lp_init(struct live *s, u32 cfg_path, u32 pre_mode_ptr) {
+    u32 eff_cfg = cfg_path ? cfg_path : s->cfg_path;
+    u32 eff_pre = pre_mode_ptr ? pre_mode_ptr : s->pre_mode_ptr;
     lp_zero(&s->cfg, sizeof(*s) - offsetof(struct live, cfg));
-    s->cfg_path = cfg_path;
-    s->pre_mode_ptr = pre_mode_ptr;
+    s->osd_color = 0u;
+    s->cfg_path = eff_cfg;
+    s->pre_mode_ptr = eff_pre;
     s->magic = LP_MAGIC;
     s->trace_head[0] = LP_MAGIC;
     s->trace_head[2] = LP_TRACE_ENTRIES;
-    if (cfg_path && lp_config(s, 0)) {
+    if (eff_cfg && lp_config(s, 0)) {
         u32 saved = LP_LOAD(s->mode);
         LP_STORE(s->mode, LP_OFF);
         if (saved && !lp_pre_active(s)) {
@@ -1082,4 +1085,38 @@ u32 lp_busy(struct live *s) {
 
 u32 lp_icon(struct live *s) {
     return LP_LOAD(s->mode) && lp_status(s) != 3u;
+}
+
+// LCD-only Live Photo badge at (70, 41), 14x14 concentric ring + center dot.
+// Clear only pixels carrying our previous osd_color so neighbor icons stay intact.
+void lp_osd(struct live *s) {
+    u32 on = lp_icon(s);
+    if ((!on && !s->osd_color) || LP_BYTE(0xc1825b01u)) return;
+    u32 live = LP_WORD(0x20145200u) & LP_WORD(0x20144110u) & 1u;
+    if (!live && !s->osd_color) return;
+    u32 dim = LP_FW(0x1044b652u, u32, u32)(0u), handle = LP_WORD(0xc1823da0u);
+    if (!dim || LP_WORD(dim) != (720u | (480u << 16)) || !handle) return;
+    u32 fb = LP_FW(0x1021553eu, u32, u32)(handle);
+    if (fb < 0xc0000000u || fb > 0xe0000000u - 720u * 480u * 4u ||
+        handle != LP_WORD(0xc1823da0u) || LP_BYTE(0xc1825b01u))
+        return;
+    u32 color = (!live || !on) ? 0u :
+                (lp_status(s) == 2u ? 0xffffc820u :
+                (LP_LOAD(s->mode) == LP_LIVE ? 0xff48ff80u : 0xff48e0ffu));
+    for (u32 y = 0u; y < 14u; y++) {
+        int dy = (int)y - 6;
+        for (u32 x = 0u; x < 14u; x++) {
+            int dx = (int)x - 6;
+            int d2 = dx * dx + dy * dy;
+            int draw = (d2 >= 25 && d2 <= 36) || (d2 <= 4);
+            volatile u32 *p = (volatile u32 *)(uintptr_t)fb + (41u + y) * 720u + 70u + x;
+            if (draw) {
+                if (*p == s->osd_color || !*p) *p = color;
+            } else if (s->osd_color && *p == s->osd_color) {
+                *p = 0u;
+            }
+        }
+    }
+    s->osd_color = color;
+    LP_FW(0x1044ddf2u, void, u32)(0u);
 }

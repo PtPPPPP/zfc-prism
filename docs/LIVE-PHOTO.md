@@ -111,13 +111,19 @@ Note: L2 tests generate synthetic H.264/JPEG media via `ffmpeg` and verify `1632
 
 ---
 
-## 6. Phase 2 Integration Plan (Blocked on GPT `fix/m15-aspect-evf`)
+## 6. Phase 2 Integration Results (Merged into `main`, Offline Only)
 
-1. Audit GPT's `fix/m15-aspect-evf` diff and disassembly evidence; merge both branches into `main`.
-2. Wire shared hooks:
-   - Chain `lp_photo` through `precapture.py`'s `LEAVE@0x100A6F10` (`alone=False`).
-   - Chain `lp_icon` into `view_assist.py`'s `0x1032402E` OSD overlay.
-   - Add menu row + M17 mutual exclusion in `zfc_menu.c` / `menu_framework.py` (`pre_mode_ptr`).
-   - Register in `build_m13.py` and `fast_gate.py`.
-3. Run `fast_gate.py m15`, `fast_gate.py live-photo`, `fast_gate.py batch3`, and frozen-hash regressions (`fn-lut`, `m18`, `m17`).
-4. Build final combo `WL.PAT`, update `GOAL.md`/`CODEX-HANDOFF.md`, push `origin/main`.
+- **Menu**: `扩展功能 → 拍摄选项` (`CAP_PAGE`, page `966`) Row 7 **`实况照片`** (`0x245A`, cycles `关闭 → 仅测试 → 开启`, persisted to `A:\ZFC\LPV.BIN`; shows `重启相机` if `lp_status == 3`).
+- **M17 mutual exclusion**: `ROOT_PAGE` Row 6 (`预拍摄`) is blocked while Live Photo mode is non-zero; Live Photo `lp_init`, `lp_select`, and `lp_blocked` (bit 13) refuse activation while M17 mode is non-zero. Boot order loads `PRECFG.BIN` before `LPV.BIN`.
+- **Shared hooks**:
+  - `LEAVE@0x100A6F10` chained ahead of `pc_leave` inside `src/zfc_prism/loader/precapture.py`.
+  - `OSD@0x1032402E` calls `lp_osd(state)` inside `src/zfc_prism/loader/view_assist.py` (LCD-only 14×14 concentric badge at `(70, 41)`, zero overlap with `pc_icon` at `(44..63, 42..53)`).
+- **Phase 2 artifacts** (`camera_verified: false`):
+  - Standalone `outputs/phase4/live-photo/WL.PAT`: **`38,116` B**, `9` edits, SHA-256 `c4f77b253db340f8a597ab71cd3241410f931bf3d72ecc1babbf9e38edcfb5df`.
+  - Full all-in-one combo `outputs/phase4/live-photo/with-full/WL.PAT`: **`656,360` B**, **`92` edits** (`73` Fn + `2` M18 + `5` M17 + `4` Batch 3 + `8` Live Photo), SHA-256 `73867e1523e8e4fb5abb584d511864eaad00b4d6829e9b07eec749cbeb6e25eb`.
+- **Phase 2 verification**:
+  - `fast_gate.py live-photo --skip-qemu`: **`38 passed, 14 subtests passed in 6.54s`**, `0 skipped` (incl. `lp_osd` badge/cleanup and chained `LEAVE`).
+  - `verify_live_photo_qemu.py`: **4/4 cold boots passed** (`clean`, `restore`, `corrupt`, `full`), all `WL.LOG="S=01"`, `unmodeled=0`, `copy_reject=0`, `lp-cap-off.png`/`lp-cap-on.png` strict 0 missing glyphs, `LPV.BIN` persisted, `m17_mutex_verified: true`.
+  - `fast_gate.py m15 --skip-qemu` + `verify_m15_qemu.py`: `201,716` B, `19 passed`, QEMU `S=01` / `unmodeled=0` / `copy_reject=0`.
+  - `fast_gate.py batch3`: standalone `142,308` B (unchanged `e0a456c3…`), `8 passed`, QEMU 3/3; combo `617,944` B (`bf85ffb9…`).
+  - Baseline/frozen regressions: `fn-lut` `475,600` B / `73` edits (`498a50c2…`, `85 passed`); `m18` standalone `87,160` B (unchanged `84c8f042…`, `16 passed`); `m17` standalone `39,152` B (unchanged `630692c6…`, `35 passed`).

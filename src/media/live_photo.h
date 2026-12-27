@@ -130,7 +130,7 @@ struct live {
     // 64-byte header populated by src/zfc_prism/loader/live_photo.py.
     u32 callback, probe_path, cfg_path, pre_mode_ptr;
     struct lp_part xmp[5];
-    u32 hdr_pad[2];
+    u32 osd_color, hdr_pad;
     // DMA cache-line-aligned config buffer (A:\ZFC\LPV.BIN).
     u32 cfg[16];
     // Persistent across sessions (cleared only by lp_init).
@@ -156,4 +156,5 @@ struct live {
 };
 
 _Static_assert(offsetof(struct live, cfg) == 64, "DMA line");
+_Static_assert(offsetof(struct live, mode) == 132u, "lp mode offset");
 _Static_assert(sizeof(struct live) <= LP_STATE_SIZE, "live photo state allocation");

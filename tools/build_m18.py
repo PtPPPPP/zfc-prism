@@ -80,7 +80,7 @@ def build(with_fn_lut=False, both=False):
         features = [fn, gyro] if combo else [gyro]
         blob, _ = build_card_patch(stock, features=features)
         patch = unpack_wlcp(blob, expected_resident_id=DEFAULT_RESIDENT_ID)
-        assert len(patch.edits) == (70 if combo else 2) and len(patch.init) == 1 + combo
+        assert len(patch.edits) == (75 if combo else 2) and len(patch.init) == 1 + combo
         assert len(blob) < 600000
         for base in (*CHECK_BASES, LINK_BASE):
             plan = Plan(stock, tail_base=base, card=True)
@@ -97,7 +97,7 @@ def build(with_fn_lut=False, both=False):
         offsets = {k: v - LINK_BASE for k, v in plan.features["imu_embed"].items()}
         info = dict(bytes=len(blob), sha256=sha256(blob).hexdigest(), offsets=offsets,
                     kernel_bytes=len(code), instructions=count, vfp=0, bic_sp=0, fn_overlap=0,
-                    fn_edits=68, edit_count=len(patch.edits), relocations=len(patch.relocs),
+                    fn_edits=73, edit_count=len(patch.edits), relocations=len(patch.relocs),
                     camera_verified=False)
         if combo:
             info["fx"] = {k: v - LINK_BASE for k, v in plan.features["fx"].items()}

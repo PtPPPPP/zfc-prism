@@ -20,6 +20,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 PROFILES = {
+    "live-photo": {
+        "build": ["/usr/bin/python3", "tools/build_live_photo.py"],
+        "pytest": ["tests/test_live_photo.py"],
+        "qemu": ["/usr/bin/python3", "tools/verify_live_photo_qemu.py"],
+        "static_json": "outputs/phase4/live-photo/static.json",
+        "qemu_json": "outputs/phase4/live-photo/qemu.json",
+    },
     "batch3": {
         "build": ["/usr/bin/python3", "tools/build_batch3.py"],
         "pytest": ["tests/test_batch3_portrait_af.py"],
@@ -154,6 +161,19 @@ def main() -> int:
         "l2_result": l2.splitlines()[-1],
         "l3_ran": not args.skip_qemu,
     }
+    if args.target == "live-photo":
+        combo = json.loads((ROOT / "outputs/phase4/live-photo/with-full/static.json").read_text())
+        assert "passed" in l2 and "skipped" not in l2
+        for build in (static_info, combo):
+            assert build["overlap"] == build["missing_glyphs"] == build["bic_sp"] == build["vfp"] == 0
+        out.update(camera_verified=False, combo_sha256=combo["sha256"], combo_bytes=combo["bytes"],
+                   combo_edits=combo["edit_count"])
+        if not args.skip_qemu:
+            q = json.loads((ROOT / prof["qemu_json"]).read_text())
+            assert q["passed"] and q["combo_sha256"] == combo["sha256"]
+            for case in q["scenarios"]:
+                assert case["wl_log"] == "S=01" and case["unmodeled"] == case["copy_reject"] == 0
+            out["cold_boots"] = q["scenarios"]
     if args.target in ("m17", "batch3"):
         combo = json.loads((ROOT / f"outputs/phase4/{args.target}/with-full/static.json").read_text())
         assert "passed" in l2 and "skipped" not in l2
@@ -169,8 +189,8 @@ def main() -> int:
             out["cold_boots"] = q["scenarios"]
     if args.target == "m18":
         combo = json.loads((ROOT / "outputs/phase4/m18/with-fn-lut/static.json").read_text())
-        for build, edits in ((static_info, 2), (combo, 70)):
-            assert build["edit_count"] == edits and build["fn_edits"] == 68
+        for build, edits in ((static_info, 2), (combo, 75)):
+            assert build["edit_count"] == edits and build["fn_edits"] == 73
             assert build["vfp"] == build["bic_sp"] == build["fn_overlap"] == 0
         out.update(camera_verified=False, vfp=static_info["vfp"], bic_sp=static_info["bic_sp"],
                    fn_overlap=static_info["fn_overlap"], combo_sha256=combo["sha256"], combo_bytes=combo["bytes"])

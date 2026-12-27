@@ -368,6 +368,14 @@ static void skin_row(struct zfc_menu_box *m,U i,int zh) {
 }
 #endif
 
+#ifdef LIVE_PHOTO
+#define LP_STATE(m)     str_ptr(m, 304u)
+#define LP_SELECT_FN(m) str_ptr(m, 305u)
+#define LP_STATUS_FN(m) str_ptr(m, 306u)
+#define LP_MODE_OFF     132u
+#define LP_ROW_ID       0x245au
+#endif
+
 static void sync_page_metas(struct zfc_menu_box *m, int zh) {
 #ifdef BATCH3
     AF_OBJ(m)[10]=AF_OBJ(m)[11+zh];
@@ -668,6 +676,12 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
             put_pair(m,m->label_slots[i],CAP_LABEL+2+2*i,zh);
             put_pair(m,m->value_slots[i],label,zh);
         }
+#ifdef LIVE_PHOTO
+        put_pair(m, m->label_slots[7], 307u, zh);
+        U lp_st = ((U(*)(U))(uintptr_t)LP_STATUS_FN(m))(LP_STATE(m));
+        U lp_m = RD(LP_STATE(m) + LP_MODE_OFF);
+        put_pair(m, m->value_slots[7], lp_st == 3u ? 315u : (309u + 2u * (lp_m <= 2u ? lp_m : 0u)), zh);
+#endif
 #endif
     } else if(page_idx==FX_PAGE) {
         fx_rows(m,zh);
@@ -1115,6 +1129,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     if (page_idx == ROOT_PAGE) {
 #ifdef M17
         if (row == PRE_ROW) {
+#ifdef LIVE_PHOTO
+            if (!RD(LP_STATE(m) + LP_MODE_OFF))
+#endif
             ((U(*)(U))str_ptr(m,257))(str_ptr(m,256));
             open_ext_page(m,ROOT_PAGE,m->root_page,PRE_ID);
             return;
@@ -1171,6 +1188,13 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     } else if(page_idx==CAP_PAGE && row<7) {
         capture_action(&m->cap,row);
         open_ext_page(m,CAP_PAGE,m->cap_page,CAP_FIRST+row);
+#ifdef LIVE_PHOTO
+    } else if (page_idx == CAP_PAGE && row == 7u) {
+        U cur = RD(LP_STATE(m) + LP_MODE_OFF);
+        U next = (cur >= 2u) ? 0u : (cur + 1u);
+        ((U(*)(U, U))(uintptr_t)LP_SELECT_FN(m))(LP_STATE(m), next);
+        open_ext_page(m, CAP_PAGE, m->cap_page, LP_ROW_ID);
+#endif
 #endif
 #ifdef M16
     } else if(page_idx==FX_PAGE && row<7) {

@@ -15,7 +15,7 @@ ENTRY = tuple("pc_" + name for name in
               "init cycle keys input poll complete begin track edge enter intercept leave ack end step icon".split())
 UI = tuple("zfc_menu_" + name for name in
            "init get_page is_owned open_root open_direct_lut prepare_row on_rows_build render action fill_page".split())
-FROZEN = ("f3ec0a1e9a5e932f3ba6a340a3ccb1215e01a4b8e0a12b4c331538b24b4779a8",
+FROZEN = ("498a50c256026bc27960e0a89da55f5389f87577d222b44a0005cb92a6643f62",
           "84c8f04294b9d3f8a2bbdc9ff02120e4e3318c4f0f4904b7df1e030267632e74")
 
 
@@ -37,7 +37,7 @@ def build():
         blob, _ = build_card_patch(stock, features=[feature])
         assert sha256(blob).hexdigest() == digest, sha256(blob).hexdigest()
         old.update({e.address: e.expected for e in unpack_wlcp(blob).edits})
-    assert len(old) == 70
+    assert len(old) == 75
     for a, expected in pre.SITES.items():
         assert all(a + len(bytes.fromhex(expected)) <= b or b + len(raw) <= a for b, raw in old.items())
     full = menu(pre=True, **kw)

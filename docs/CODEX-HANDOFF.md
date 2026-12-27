@@ -1,5 +1,11 @@
-# Nikon Z fc C 1.81 · Batch 3 离线集成，未装卡
+# Nikon Z fc C 1.81 · M15 修复与 Live Photo 全合包离线集成，未装卡
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。最近一次记录的实体卡版本为 M16。
+
+## 2026-12-27 · M15 画幅/EVF 修复合并 + Live Photo 全合包（Phase 2）
+- 合并 `fix/m15-aspect-evf` (`aaa456f`) 与 `feat/live-photo` (`3cd268f`) 至 `main`；修正 M15 新增 5 处挂点后的编辑数断言（`fn-lut` `68→73`、`m18` `70→75`、`m17` `70→75`、`batch3` `75→80`）及 `FROZEN[0]` (`498a50c2…`)；`m18`/`m17`/`batch3` 独立包哈希不变。
+- Live Photo 接入共享 `LEAVE@0x100A6F10`、`OSD@0x1032402E`（LCD 14×14 图标 `(70, 41)`）及「扩展功能 → 拍摄选项 → 实况照片」（第 7 行，`0x245A`，`LPV.BIN` 32 B 持久化，与 M17 预拍摄双向互斥）。见 [LIVE-PHOTO.md](LIVE-PHOTO.md)。
+- **最终全合包**：`outputs/phase4/live-photo/with-full/WL.PAT`（**`656,360` B**，**`92` 编辑**，SHA-256 `73867e1523e8e4fb5abb584d511864eaad00b4d6829e9b07eec749cbeb6e25eb`）；独立包 `38,116` B（`c4f77b25…`）。
+- **验证**：`m15` `201,716` B（`e6e827a1…`，L2 `19` + QEMU）；`live-photo` L2 `38 passed, 14 subtests passed` + QEMU `4/4`（`lp-cap-off/on` 0 缺字、`m17_mutex_verified: true`）；`batch3` L2 `8` + QEMU `3/3`；`fn-lut` `85` / `m18` `16` / `m17` `35` 全部 0 跳过通过。**未装卡，`camera_verified: false`**。
 
 ## 2026-12-26 · Batch 3 人像、对焦与暗光取景
 - [Batch 3 锚点、哈希与边界](BATCH3-PORTRAIT-AF.md)。独立 `142,308` B（17 编辑，SHA-256 `e0a456c3d053633541ae463e5d4300cc43397fe3bf9298af98705f0afc1508b9`），全合包 `616,324` B（79 编辑，SHA-256 `c08953cdfc5cd81b1a53cb82bd38e2392d56b36dac9ee204cfb83a94c2a146e0`）。0 VFP、0 `bic sp`、0 重叠、0 缺字。

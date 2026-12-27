@@ -102,7 +102,7 @@ def build():
         blob, _ = build_card_patch(stock, features=[feature])
         assert sha256(blob).hexdigest() == digest
         old.update({e.address: e.expected for e in unpack_wlcp(blob).edits})
-    assert len(old) == 75
+    assert len(old) == 80
     for a, raw in b3.SITES.items():
         assert all(a+len(bytes.fromhex(raw)) <= b or b+len(v) <= a for b, v in old.items())
     for combo in (False, True):
