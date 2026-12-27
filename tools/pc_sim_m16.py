@@ -285,7 +285,7 @@ def run_arm_fx(
 
 def run_arm_np3_preview(np3_bin: bytes, np3_syms: dict[str, int], yf4_path: Path | None, *, caller=0x100C9C9A + 5) -> tuple[dict, np.ndarray]:
     """Run real compiled cloud_np3.c MIPU hook + stock restore audit."""
-    stubs = (0x1011D39C, 0x1011D44C, 0x1011D63A, 0x1011D7AC, 0x1011D8FA, 0x1045D964, 0x1045D970)
+    stubs = (0x1011BD12, 0x1011D39C, 0x1011D44C, 0x1011D63A, 0x1011D7AC, 0x1011D8FA, 0x1045D964, 0x1045D970)
     uc = _make_uc(np3_bin, stubs)
     calls: dict[str, list] = {"cmat": [], "tone": [], "rgb65": [], "hsl": [], "y2c": [], "prop_set": []}
     pc_val = [3]

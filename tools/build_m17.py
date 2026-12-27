@@ -15,7 +15,7 @@ ENTRY = tuple("pc_" + name for name in
               "init cycle keys input poll complete begin track edge enter intercept leave ack end step icon".split())
 UI = tuple("zfc_menu_" + name for name in
            "init get_page is_owned open_root open_direct_lut prepare_row on_rows_build render action fill_page".split())
-FROZEN = ("2dda02d8e919fc89a3b19da842c45392f08561f27012b7fb3c0179c683d52b91",
+FROZEN = ("0c1a4b9223e45d34769f5084c23be9955c25c7f63c7627b881ec72d5458f0d53",
           "84c8f04294b9d3f8a2bbdc9ff02120e4e3318c4f0f4904b7df1e030267632e74")
 
 

@@ -127,3 +127,31 @@ Note: L2 tests generate synthetic H.264/JPEG media via `ffmpeg` and verify `1632
   - `fast_gate.py m15 --skip-qemu` + `verify_m15_qemu.py`: `201,716` B, `19 passed`, QEMU `S=01` / `unmodeled=0` / `copy_reject=0`.
   - `fast_gate.py batch3`: standalone `142,308` B (unchanged `e0a456c3…`), `8 passed`, QEMU 3/3; combo `617,944` B (`bf85ffb9…`).
   - Baseline/frozen regressions: `fn-lut` `475,600` B / `73` edits (`498a50c2…`, `85 passed`); `m18` standalone `87,160` B (unchanged `84c8f042…`, `16 passed`); `m17` standalone `39,152` B (unchanged `630692c6…`, `35 passed`).
+
+## 2026-12-27 · `hw-test-1` 实机取证与联合性能优化
+
+### `hw-test-1` 只读取证（SD `5AD1-6B03`）
+- `WL.LOG`：`S=01\r\n`（2026-12-28 03:43:57 相机时钟）。
+- `LPV.BIN`：`mode=0`（关闭，03:44:17）；卡上无 `WL_LIVE.YUV` 与 `DCIM/**/LVP_*.JPG`。
+- `DSC_8170.JPG`–`DSC_8177.JPG`（03:44:21–03:45:58）：全部为普通 `5568×2048` XPAN `mjpeg` / `yuvj422p` 照片，无 MotionPhoto XMP 或 SEFT 尾部。
+- `VIEWLOG.BIN`（96 B，2026-12-24 03:21 旧导出）：`seen_screens=0x1`（仅 LCD，无 EVF 记录）、`fail_stage=0`、`crop_hits=15`、`last_canvas=720x480`、`last_fb=0x35a5f200`、`render_calls=122`、`scope_hits=59`、`plane_misses=0`。
+- 当时配置：`PRECFG.BIN mode=1`、`FXCFG.BIN np3=4`（`pale-tale`）、`B3CFG.BIN skin=2, tracking=1, focus=0, star=0`、`VIEWCFG.BIN focal=2, scope=1, mask=1, hist=2`。
+
+### `LPLOG.BIN` 只读诊断导出（2,176 B）
+在「状态 → 导出数据」（及进入状态页时）调用 `lp_export(state, log_path)` 写入 `A:\ZFC\LPLOG.BIN`，使用临时 `lp_heap(2176 + 64)`，零常驻 RAM、零实时热路径开销：
+
+| 字偏移（`uint32_t`） | 字节偏移 | 含义 |
+| --- | --- | --- |
+| `0..2` | `0..11` | `magic=0x314C504C` (`"LPL1"`), `version=1`, `bytes=2176` |
+| `3..10` | `12..43` | `mode`, `installed`, `step`, `result`, `hold`, `owned`, `sessions`, `saved` |
+| `11..19` | `44..79` | `fps10`, `id1d`, `id2e`, `id34`, `fed`, `real`, `au_count`, `copy_errors`, `error` |
+| `20..26` | `80..107` | `status`, `pre_active`, `head_seq`, `trace_count (<=64)`, `profile\|phase<<8\|keep_p3<<16\|enc<<24`, `osd_fb[0]`, `osd_draws` |
+| `31` | `124..127` | 校验和：`h = h * 33 ^ w[i]`（跳过 `i==31`） |
+| `32..543` | `128..2175` | 按时间顺序排列的最近 64 条 `trace[]` 记录（每条 8×`uint32_t` = 32 B） |
+
+### 联合修复与验证结果
+- **OSD 刷缓存与实机 FB**：`lp_osd`（及 `pc_icon`、`b3_overlay`）移除 `0x1044DDF2(0)` 3 MiB D-cache 整刷，改为双缓冲脏跳过 + 局部 `<40 KiB` ARM `0x1002C1E4` 清洗；兼容实机缓存 LCD 地址 `0x35a5f200`；LCD/EVF 门控统一只看 `+0x1200` bit 0。
+- **M17 预拍摄**：`pc_keys` 仅变更写 `sw0` 且 `mode<2` 立即快退；`pc_enter`/`pc_intercept`/`pc_leave` 无活跃任务直接返回。
+- **半按变灰（NP3/MIPU）**：`photo_fx.py` 对 `0x100C9092` 非零返回执行 `cbnz r4, mipu_skip`；`cloud_np3.c` 增加 `box->busy` 并发保护、60 Hz 局部提交增量跳过未变块，并在写入/恢复后调用 `MIPU_LATCH (0x1011BD12)`。
+- **最终全合包**：`outputs/phase4/live-photo/with-full/WL.PAT` **`658,416` B**、`92` 编辑、SHA-256 `14ae3f06e3474fc5875ffdb280a79b1ec07949b2e278bbb2368a9c7fa3da649b`（独立包 `38,840` B、`11476dff…`）。
+- **验证**：`fast_gate.py live-photo` L2 `39 passed, 14 subtests passed`、L3 QEMU `4/4`（`WL.LOG=S=01`、`unmodeled=copy_reject=0`、`m17_mutex_verified: true`）；`m15` / `m17` / `batch3` / `fn-lut` / `m18` 全 L1+L2+L3 通过（0 跳过）。**`camera_verified: false`**。

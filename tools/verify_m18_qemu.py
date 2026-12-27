@@ -94,6 +94,8 @@ class Events:
                 del self.fifo[:nr]
             else:
                 write(self.r, rx, bytes([self.sensor[reg]]))
+        elif pc == 0x1011BD12:
+            self.writes["latch"] = (a, b)
         elif pc == 0x1011D39C:
             self.writes["cmat"] = self.r.memory(b, 20)
         elif pc == 0x1011D63A:
@@ -201,7 +203,8 @@ def video(session, scratch, base, info):
         ev.word(box+16, gen)
         ev.word(box+36, active)
         ev.writes.clear()
-        ev.run(hook, 0x100200AC, (0x1011D39C, 0x1011D63A), [box, handle, desc, 0x100C9C9F])
+        ev.run(hook, 0x100200AC, (0x1011BD12, 0x1011D39C, 0x1011D63A), [box, handle, desc, 0x100C9C9F])
+        assert ev.writes["latch"] == (handle, 0)
         assert ev.writes["cmat"] == (yf[104:122]+stock[18:] if active else stock)
         for i in range(6):
             assert ev.writes[i%2, i//2] == (yf[520:650]+linear[-2:] if active else linear)
