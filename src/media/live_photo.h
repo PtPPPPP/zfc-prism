@@ -106,6 +106,9 @@ typedef uint8_t u8;
 #define LP_HEAD            1024u
 #define LP_TRACE_ENTRIES   512u
 #define LP_MAGIC           0x3150564cu             // "LVP1"
+#define LP_LOG_MAGIC       0x314c504cu             // "LPL1"
+#define LP_LOG_TRACE_MAX   64u
+#define LP_LOG_BYTES       (128u + LP_LOG_TRACE_MAX * 32u)
 #define LP_CFG_BYTES       32u
 #define LP_STATE_SIZE      24576u
 
@@ -137,6 +140,7 @@ struct live {
     u32 magic, mode, installed, step, result, hold, owned, sessions, saved, fps10;
     u32 task[8], config[7];
     u32 held, held_since, latched, retry_at, retries;
+    u32 osd_fb[2], osd_col[2], osd_next, osd_draws;
     // CaptureService profile switch synchronization.
     u32 gen, p3_done, p3_running, p3_rc;
     // Hook switches and observations.

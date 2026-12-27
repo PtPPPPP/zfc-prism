@@ -44,7 +44,7 @@ class Machine:
                          0x10459ed4: SDK_OK, 0x10459fd0: SDK_OK, 0x102b4d24: 0,
                          0x1045d964: 0, 0x101d6708: 0, NOTIFY: 0, 0x10323e50: 0,
                          0x10323dd4: 0, 0x1032a6e8: 0, 0x1044c1dc: 0}
-        self.calls, self.files, self.chunks, self.meta = [], {}, [], []
+        self.calls, self.cleans, self.files, self.chunks, self.meta = [], [], {}, [], []
         self.short = False
         self.ms = 500
         for addr in self.services:
@@ -91,6 +91,8 @@ class Machine:
             assert x == 0x403
         elif addr == NOTIFY:
             assert x in (0x041a0030, 0x041a0031)
+        elif addr == 0x1002c1e4:
+            self.cleans.append((x, y))
         u.reg_write(a.UC_ARM_REG_R0, self.services[addr])
         u.reg_write(a.UC_ARM_REG_PC, u.reg_read(a.UC_ARM_REG_LR))
 
@@ -278,34 +280,100 @@ def test_lost_lease_falls_through_before_eviction(m):
 
 def test_icon_bar_clear(m):
     fb = 0xc3800000
+    fb_hw = 0x35a5f200
     dim = R
     m.put(dim, 720 | (480 << 16))
     m.put(0xc1823da0, 1)
     m.u.mem_write(0xc1825b01, b"\x00")
-    # Make LCD live-plane check read non-zero at 0x20145200 & 0x20144110
     m.u.mem_map(0x20144000, 0x2000)
+    m.u.mem_map(fb_hw & ~0xfff, (720 * 480 * 4 + 0x2000 + 0xfff) & ~0xfff)
     m.put(0x20145200, 1)
-    m.put(0x20144110, 1)
-    for addr, val in ((0x1044b652, dim), (0x1021553e, fb), (0x1044ddf2, 0)):
+    cur_fb = [fb]
+    cleans = m.cleans
+    cleans.clear()
+    def fb_hook(u, addr, size, _):
+        m.calls.append(addr)
+        u.reg_write(a.UC_ARM_REG_R0, cur_fb[0])
+        u.reg_write(a.UC_ARM_REG_PC, u.reg_read(a.UC_ARM_REG_LR))
+    for addr, val in ((0x1044b652, dim), (0x1044ddf2, 0)):
         m.services[addr] = val
         m.u.hook_add(UC_HOOK_CODE, m.service, begin=addr, end=addr)
-    def px(x, y):
-        return m.get(fb + ((42 + y) * 720 + 44 + x) * 4)
-    # Pre 5 (5 bars: x=3..17)
+    m.u.hook_add(UC_HOOK_CODE, fb_hook, begin=0x1021553e, end=0x1021553e)
+    def px(base, x, y):
+        return m.get(base + ((42 + y) * 720 + 44 + x) * 4)
+    # Pre 5 (5 bars: x=3..17) on RAM FB -> localized 12-row clean, zero 0x1044ddf2.
     m.put(m.q, 3)
     m.put(m.q + 24, 5)
     m.run("icon")
-    assert px(0, 0) == 0xffe0e0e0 and px(15, 5) == 0xffe0e0e0
-    # Switch to Pre 3 (3 bars: x=3..11; x=12..17 must clear to 0)
+    assert px(fb, 0, 0) == 0xffe0e0e0 and px(fb, 15, 5) == 0xffe0e0e0
+    assert 0x1044ddf2 not in m.calls
+    assert cleans == [(fb + 42 * 720 * 4, 12 * 720 * 4)]
+    assert cleans[0][1] < 40960
+    # Unchanged steady-state repeat call -> zero cleans.
+    cleans.clear()
+    m.run("icon")
+    assert cleans == []
+    # Switch to real-HW cached LCD FB alias 0x35a5f200 -> accepted and cleaned locally.
+    cur_fb[0] = fb_hw
+    m.run("icon")
+    assert px(fb_hw, 0, 0) == 0xffe0e0e0 and px(fb_hw, 15, 5) == 0xffe0e0e0
+    assert cleans == [(fb_hw + 42 * 720 * 4, 12 * 720 * 4)]
+    cleans.clear()
+    m.run("icon")
+    assert cleans == []
+    # Switch back to first FB with Pre 3 (3 bars: x=3..11; x=12..17 must clear to 0).
+    cur_fb[0] = fb
     m.put(m.q, 2)
-    # A completed five-slot batch leaves its limit at 5. Only mode changes.
     m.run("icon")
-    assert px(0, 0) == 0xffe0e0e0 and px(10, 5) == 0xffe0e0e0
-    assert all(px(x, 5) == 0 for x in range(12, 18))
-    # Switch to Off (border and remaining bars clear to 0)
+    assert px(fb, 0, 0) == 0xffe0e0e0 and px(fb, 10, 5) == 0xffe0e0e0
+    assert all(px(fb, x, 5) == 0 for x in range(12, 18))
+    assert cleans == [(fb + 42 * 720 * 4, 12 * 720 * 4)]
+    # Switch to Off: clear both double-buffered FBs without calling 0x1044ddf2.
     m.put(m.q, 0)
+    cleans.clear()
     m.run("icon")
-    assert all(px(x, y) == 0 for y in range(12) for x in range(20))
+    assert all(px(fb, x, y) == 0 for y in range(12) for x in range(20))
+    assert cleans == [(fb + 42 * 720 * 4, 12 * 720 * 4)]
+    cur_fb[0] = fb_hw
+    cleans.clear()
+    m.run("icon")
+    assert all(px(fb_hw, x, y) == 0 for y in range(12) for x in range(20))
+    assert cleans == [(fb_hw + 42 * 720 * 4, 12 * 720 * 4)]
+    # Repeat Off call -> zero cleans.
+    cleans.clear()
+    m.run("icon")
+    assert cleans == []
+    assert 0x1044ddf2 not in m.calls
+
+
+def test_hot_path_fast_exits(m):
+    # mode=1 (Measure): KEYS updates sw0 only when changed and never calls clock/pending.
+    m.put(m.q, 1)
+    m.put(m.q + 16, 0x1234)
+    m.calls.clear()
+    m.run("keys", 0x1234, 0)
+    assert m.get(m.q + 16) == 0x1234
+    assert 0x101d6708 not in m.calls
+    assert m.get(m.q + 44) == 0
+    m.run("keys", 0x80000000, 0x1234)
+    assert m.get(m.q + 16) == 0x80000000
+    assert 0x101d6708 not in m.calls
+    # mode=1: enter increments measured and returns; intercept/leave return 0 immediately.
+    m.put(m.q, 1)
+    m.run("enter", R)
+    assert m.run("intercept", R, 0, R + 0xb0) == 0
+    assert m.run("leave", R) == 0
+    assert 0x100cc318 not in m.calls
+    # mode=0 (Off): KEYS/enter/intercept/leave are pure no-ops.
+    m.put(m.q, 0)
+    m.put(m.q + 16, 0)
+    m.calls.clear()
+    m.run("keys", 0x80000000, 0)
+    assert m.get(m.q + 16) == 0
+    m.run("enter", R)
+    assert m.run("intercept", R, 0, R + 0xb0) == 0
+    assert m.run("leave", R) == 0
+    assert not m.calls
 
 
 def test_sw_listener_osd(m):

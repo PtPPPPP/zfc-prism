@@ -35,6 +35,7 @@ typedef uint32_t U;
 #define PC_STANDARD           1u
 
 #define MIPU_APPLY_SITE       0x100C9092u
+#define MIPU_LATCH            0x1011BD12u
 #define MIPU_WRITE_CMAT       0x1011D39Cu
 #define MIPU_WRITE_TONE       0x1011D44Cu
 #define MIPU_WRITE_RGB65      0x1011D63Au
@@ -335,12 +336,14 @@ static void restore_stock(U handle, struct np3_snap *sn) {
     }
 }
 
-static void apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_t *prm, int is_still) {
+static int apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_t *prm, int force_all) {
     U mp_flags = rd_u32(prm + 4u);
+    int wrote = 0;
     /* 1. CMAT (3x3 Q10 left-multiply) */
-    const uint16_t *st_cmat = (const uint16_t *)(uintptr_t)RD(desc + 0x54u);
-    if (!st_cmat && !is_still && (sn->snap_flags & 8u)) st_cmat = (const uint16_t *)sn->cmat;
-    if (st_cmat) {
+    U cmat_desc = RD(desc + 0x54u);
+    const uint16_t *st_cmat = (const uint16_t *)(uintptr_t)cmat_desc;
+    if (!st_cmat && force_all && (sn->snap_flags & 8u)) st_cmat = (const uint16_t *)sn->cmat;
+    if (st_cmat && (cmat_desc || force_all)) {
         int16_t out_cmat[10];
         for (U r = 0; r < 3u; r++) {
             for (U c = 0; c < 3u; c++) {
@@ -352,6 +355,7 @@ static void apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_
         }
         out_cmat[9] = (int16_t)st_cmat[9];
         FN2(MIPU_WRITE_CMAT)(handle, PTR(out_cmat));
+        wrote = 1;
     }
 
     /* 2. RGB65 (RG01) preferred when valid; otherwise 17-pt MP01 TONE */
@@ -359,107 +363,116 @@ static void apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_
     int has_rg = (mp_flags & MP01_FLAG_RGB65) && rd_u32(rg) == RG01_MAGIC && (rd_u32(rg + 4u) & RG01_FLAG_VALID);
     if (has_rg) {
         U rg_ptrs = RD(desc + 0x64u);
-        for (U s = 0; s < 6u; s++) {
-            const uint16_t *st = rg_ptrs ? (const uint16_t *)(uintptr_t)RD(rg_ptrs + s * 4u) : 0;
-            if (!st && !is_still && (sn->rgb65_mask & (1u << s))) st = sn->rgb65[s];
-            if (!st) continue;
-            const uint8_t *curve = rg + 8u + (s >> 1) * 130u;
-            U cnt = (st[65] && st[65] >= st[64]) ? 66u : ((st[64] && st[64] >= st[63]) ? 65u : 63u);
-            uint16_t out_rg[66];
-            uint16_t prev = 0u;
-            for (U i = 0; i < cnt; i++) {
-                U v = st[i];
-                U o;
-                if (v >= 4095u) {
-                    o = rd_u16(curve + 128u);
-                } else {
-                    U idx = v >> 6, frac = v & 63u;
-                    int32_t a = (int32_t)rd_u16(curve + idx * 2u);
-                    int32_t b = (int32_t)rd_u16(curve + (idx + 1u) * 2u);
-                    int32_t interp = a + (((b - a) * (int32_t)frac + 32) >> 6);
-                    o = (interp < 0) ? 0u : (interp > 4095 ? 4095u : (U)interp);
+        if (rg_ptrs || force_all) {
+            for (U s = 0; s < 6u; s++) {
+                const uint16_t *st = rg_ptrs ? (const uint16_t *)(uintptr_t)RD(rg_ptrs + s * 4u) : 0;
+                if (!st && force_all && (sn->rgb65_mask & (1u << s))) st = sn->rgb65[s];
+                if (!st) continue;
+                const uint8_t *curve = rg + 8u + (s >> 1) * 130u;
+                U cnt = (st[65] && st[65] >= st[64]) ? 66u : ((st[64] && st[64] >= st[63]) ? 65u : 63u);
+                uint16_t out_rg[66];
+                uint16_t prev = 0u;
+                for (U i = 0; i < cnt; i++) {
+                    U v = st[i];
+                    U o;
+                    if (v >= 4095u) {
+                        o = rd_u16(curve + 128u);
+                    } else {
+                        U idx = v >> 6, frac = v & 63u;
+                        int32_t a = (int32_t)rd_u16(curve + idx * 2u);
+                        int32_t b = (int32_t)rd_u16(curve + (idx + 1u) * 2u);
+                        int32_t interp = a + (((b - a) * (int32_t)frac + 32) >> 6);
+                        o = (interp < 0) ? 0u : (interp > 4095 ? 4095u : (U)interp);
+                    }
+                    if (o < prev) o = prev;
+                    prev = (uint16_t)o;
+                    out_rg[i] = prev;
                 }
-                if (o < prev) o = prev;
-                prev = (uint16_t)o;
-                out_rg[i] = prev;
+                for (U i = cnt; i < 66u; i++) out_rg[i] = 0u;
+                FN4(MIPU_WRITE_RGB65)(handle, s & 1u, s >> 1, PTR(out_rg));
+                wrote = 1;
             }
-            for (U i = cnt; i < 66u; i++) out_rg[i] = 0u;
-            FN4(MIPU_WRITE_RGB65)(handle, s & 1u, s >> 1, PTR(out_rg));
         }
     } else {
         U tn_ptrs = RD(desc + 0x5Cu);
-        for (U s = 0; s < 6u; s++) {
-            const uint16_t *st = tn_ptrs ? (const uint16_t *)(uintptr_t)RD(tn_ptrs + s * 4u) : 0;
-            if (!st && !is_still && (sn->tone_mask & (1u << s))) st = sn->tone[s];
-            if (!st) continue;
-            U m = st[204];
-            if (m < 256u) continue;
-            const uint8_t *curve = prm + 28u + (s >> 1) * 34u;
-            uint16_t out_tn[206];
-            uint16_t prev = 0u;
-            for (U i = 0; i < 205u; i++) {
-                U pos = np3_div_q16(st[i], m);
-                U o;
-                if (pos >= 65536u) {
-                    o = rd_u16(curve + 32u);
-                } else {
-                    U idx = pos >> 12, frac = pos & 4095u;
-                    int32_t a = (int32_t)rd_u16(curve + idx * 2u);
-                    int32_t b = (int32_t)rd_u16(curve + (idx + 1u) * 2u);
-                    o = (U)(a + (((b - a) * (int32_t)frac) >> 12));
+        if (tn_ptrs || force_all) {
+            for (U s = 0; s < 6u; s++) {
+                const uint16_t *st = tn_ptrs ? (const uint16_t *)(uintptr_t)RD(tn_ptrs + s * 4u) : 0;
+                if (!st && force_all && (sn->tone_mask & (1u << s))) st = sn->tone[s];
+                if (!st) continue;
+                U m = st[204];
+                if (m < 256u) continue;
+                const uint8_t *curve = prm + 28u + (s >> 1) * 34u;
+                uint16_t out_tn[206];
+                uint16_t prev = 0u;
+                for (U i = 0; i < 205u; i++) {
+                    U pos = np3_div_q16(st[i], m);
+                    U o;
+                    if (pos >= 65536u) {
+                        o = rd_u16(curve + 32u);
+                    } else {
+                        U idx = pos >> 12, frac = pos & 4095u;
+                        int32_t a = (int32_t)rd_u16(curve + idx * 2u);
+                        int32_t b = (int32_t)rd_u16(curve + (idx + 1u) * 2u);
+                        o = (U)(a + (((b - a) * (int32_t)frac) >> 12));
+                    }
+                    o = (o * m + 2048u) >> 12;
+                    if (o < prev) o = prev;
+                    if (o > m) o = m;
+                    prev = (uint16_t)o;
+                    out_tn[i] = prev;
                 }
-                o = (o * m + 2048u) >> 12;
-                if (o < prev) o = prev;
-                if (o > m) o = m;
-                prev = (uint16_t)o;
-                out_tn[i] = prev;
+                out_tn[205] = 0u;
+                FN4(MIPU_WRITE_TONE)(handle, s & 1u, s >> 1, PTR(out_tn));
+                wrote = 1;
             }
-            out_tn[205] = 0u;
-            FN4(MIPU_WRITE_TONE)(handle, s & 1u, s >> 1, PTR(out_tn));
         }
     }
 
     /* 3. Y2C_GAIN (5 Q10 anchors interpolated to 257 points) */
     U y2_ptrs = RD(desc + 0x78u);
-    int is_bw = (mp_flags & MP01_FLAG_BW) != 0u;
-    uint16_t anch[5];
-    for (U k = 0; k < 5u; k++) anch[k] = rd_u16(prm + 130u + k * 2u);
-    for (U b = 0; b < 2u; b++) {
-        const uint16_t *st = y2_ptrs ? (const uint16_t *)(uintptr_t)RD(y2_ptrs + (b + 2u) * 4u) : 0;
-        if (!st && !is_still && (sn->y2c_mask & (1u << b))) st = sn->y2c[b];
-        if (!st) continue;
-        uint16_t out_y2[258];
-        if (is_bw) {
-            for (U i = 0; i < 258u; i++) out_y2[i] = 0u;
-        } else {
-            for (U i = 0; i < 257u; i++) {
-                int32_t g;
-                if (i <= 32u) g = anch[0];
-                else if (i <= 64u) g = (int32_t)anch[0] + ((((int32_t)anch[1] - (int32_t)anch[0]) * (int32_t)(i - 32u)) >> 5);
-                else if (i <= 128u) g = (int32_t)anch[1] + ((((int32_t)anch[2] - (int32_t)anch[1]) * (int32_t)(i - 64u)) >> 6);
-                else if (i <= 192u) g = (int32_t)anch[2] + ((((int32_t)anch[3] - (int32_t)anch[2]) * (int32_t)(i - 128u)) >> 6);
-                else if (i <= 224u) g = (int32_t)anch[3] + ((((int32_t)anch[4] - (int32_t)anch[3]) * (int32_t)(i - 192u)) >> 5);
-                else g = anch[4];
-                U v = ((U)g * (U)st[i] + 512u) >> 10;
-                if (v > MIPU_Y2C_MAX) v = MIPU_Y2C_MAX;
-                out_y2[i] = (uint16_t)v;
+    if (y2_ptrs || force_all) {
+        int is_bw = (mp_flags & MP01_FLAG_BW) != 0u;
+        uint16_t anch[5];
+        for (U k = 0; k < 5u; k++) anch[k] = rd_u16(prm + 130u + k * 2u);
+        for (U b = 0; b < 2u; b++) {
+            const uint16_t *st = y2_ptrs ? (const uint16_t *)(uintptr_t)RD(y2_ptrs + (b + 2u) * 4u) : 0;
+            if (!st && force_all && (sn->y2c_mask & (1u << b))) st = sn->y2c[b];
+            if (!st) continue;
+            uint16_t out_y2[258];
+            if (is_bw) {
+                for (U i = 0; i < 258u; i++) out_y2[i] = 0u;
+            } else {
+                for (U i = 0; i < 257u; i++) {
+                    int32_t g;
+                    if (i <= 32u) g = anch[0];
+                    else if (i <= 64u) g = (int32_t)anch[0] + ((((int32_t)anch[1] - (int32_t)anch[0]) * (int32_t)(i - 32u)) >> 5);
+                    else if (i <= 128u) g = (int32_t)anch[1] + ((((int32_t)anch[2] - (int32_t)anch[1]) * (int32_t)(i - 64u)) >> 6);
+                    else if (i <= 192u) g = (int32_t)anch[2] + ((((int32_t)anch[3] - (int32_t)anch[2]) * (int32_t)(i - 128u)) >> 6);
+                    else if (i <= 224u) g = (int32_t)anch[3] + ((((int32_t)anch[4] - (int32_t)anch[3]) * (int32_t)(i - 192u)) >> 5);
+                    else g = anch[4];
+                    U v = ((U)g * (U)st[i] + 512u) >> 10;
+                    if (v > MIPU_Y2C_MAX) v = MIPU_Y2C_MAX;
+                    out_y2[i] = (uint16_t)v;
+                }
+                out_y2[257] = 0u;
             }
-            out_y2[257] = 0u;
+            FN4(MIPU_WRITE_Y2C)(handle, b, 1u, PTR(out_y2));
+            wrote = 1;
         }
-        FN4(MIPU_WRITE_Y2C)(handle, b, 1u, PTR(out_y2));
     }
 
     /* 4. 32-sector HS01 per-hue Q8 3x3 left-multiply */
     const uint8_t *hs = prm + MP01_BYTES;
-    if (rd_u32(hs) == HS01_MAGIC && (rd_u32(hs + 4u) & HS01_FLAG_VALID)) {
-        U hs_ptrs = RD(desc + 0x68u);
+    U hs_ptrs = RD(desc + 0x68u);
+    if ((hs_ptrs || force_all) && rd_u32(hs) == HS01_MAGIC && (rd_u32(hs + 4u) & HS01_FLAG_VALID)) {
         for (U b = 0; b < 2u; b++) {
             const int16_t *st[6];
             int ok = 1;
             for (U s = 0; s < 6u; s++) {
                 U idx = b + (s << 1);
                 const int16_t *p = hs_ptrs ? (const int16_t *)(uintptr_t)RD(hs_ptrs + idx * 4u) : 0;
-                if (!p && !is_still && (sn->hsl_mask & (1u << idx))) p = sn->hsl[idx];
+                if (!p && force_all && (sn->hsl_mask & (1u << idx))) p = sn->hsl[idx];
                 if (!p) { ok = 0; break; }
                 st[s] = p;
             }
@@ -482,8 +495,10 @@ static void apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_
             for (U s = 0; s < 6u; s++) {
                 FN3(MIPU_WRITE_HSL)(handle, b + (s << 1), PTR(out_hs[s]));
             }
+            wrote = 1;
         }
     }
+    return wrote;
 }
 
 void np3_mipu_hook(struct np3_box *box, U mipu_handle, U mipu_desc, U caller_lr) {
@@ -491,6 +506,8 @@ void np3_mipu_hook(struct np3_box *box, U mipu_handle, U mipu_desc, U caller_lr)
     int lv = is_lv_site(caller_lr);
     int still = is_still_site(caller_lr);
     if (!lv && !still) return;
+
+    if (__atomic_exchange_n(&box->busy, 1u, __ATOMIC_ACQUIRE)) return;
 
     U inst = BYTE(mipu_handle + 4u) & 1u;
     struct np3_snap *sn = &box->snap[inst];
@@ -500,19 +517,31 @@ void np3_mipu_hook(struct np3_box *box, U mipu_handle, U mipu_desc, U caller_lr)
     if (!box->active_valid || box->slot == 0u) {
         if (lv && sn->gen_applied != cur_gen && sn->snap_flags) {
             restore_stock(mipu_handle, sn);
+            U latch = (RD(mipu_desc + 0xCCu) && RD(mipu_desc + 0xD0u)) ? 1u : 0u;
+            FN2(MIPU_LATCH)(mipu_handle, latch);
             sn->gen_applied = cur_gen;
             box->restores++;
         }
+        __atomic_store_n(&box->busy, 0u, __ATOMIC_RELEASE);
         return;
     }
-    if (rd_u32(box->active_buf) != MP01_MAGIC) return;
-    if (!(rd_u32(box->active_buf + 4u) & MP01_FLAG_DIRECT_ISP)) return;
+    if (rd_u32(box->active_buf) != MP01_MAGIC ||
+        !(rd_u32(box->active_buf + 4u) & MP01_FLAG_DIRECT_ISP)) {
+        __atomic_store_n(&box->busy, 0u, __ATOMIC_RELEASE);
+        return;
+    }
 
-    apply_direct_isp(mipu_handle, mipu_desc, sn, box->active_buf, still);
+    int force_all = still || (sn->gen_applied != cur_gen);
+    int wrote = apply_direct_isp(mipu_handle, mipu_desc, sn, box->active_buf, force_all);
+    if (wrote) {
+        U latch = (RD(mipu_desc + 0xCCu) && RD(mipu_desc + 0xD0u)) ? 1u : 0u;
+        FN2(MIPU_LATCH)(mipu_handle, latch);
+    }
     if (lv) {
         sn->gen_applied = cur_gen;
         box->lv_applied++;
     } else {
         box->still_applied++;
     }
+    __atomic_store_n(&box->busy, 0u, __ATOMIC_RELEASE);
 }

@@ -180,11 +180,13 @@ def install_photo_fx(
         mov r6, r1;
         {invoke(mipu_runner)}
         mov r4, r0;
+        cbnz r4, mipu_skip;
         {constant('r0', np3_box)}
         mov r1, r5;
         mov r2, r6;
         ldr r3, [sp, #20];
         {invoke(np3_funcs['np3_mipu_hook'])}
+    mipu_skip:
         mov r0, r4;
         pop {{r1, r2, r4, r5, r6, pc}};
         """,

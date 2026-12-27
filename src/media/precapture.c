@@ -68,6 +68,9 @@ static int separate(u32 a,u32 n,u32 b,u32 m) {
 static int ram(u32 p,u32 n) {
     return p>=0xc0000000u && p<0xf0000000u && n<=0xf0000000u-p;
 }
+static int osd_ram(u32 p,u32 n) {
+    return (p>=0x34000000u && p<0x3a400000u && n<=0x3a400000u-p) || ram(p,n);
+}
 static int private_space(u32 p,u32 n) {
     // Exclude OS, file task, callback slots, all pool descriptors and filler.
     return ram(p,n) && p>=0xc2800000 && separate(p,n,FILLER,512);
@@ -177,12 +180,16 @@ static u32 clock_ms(void) {
 
 void pc_keys(struct queue *q,u32 current,u32 previous) {
     if (!q->mode) return;
-    STORE(q->sw0,current);
+    if (q->sw0!=current) STORE(q->sw0,current);
+    if (q->mode<2) return;
     u32 keys=current&(HALF|FULL);
-    if (keys!=HALF) STORE(q->pending,0);
-    else if (q->mode>=2 && !(previous&(HALF|FULL)) &&
-             (q->phase==IDLE || q->phase==FINISHED)) STORE(q->pending,1);
-    if (LOAD(q->phase)==LIVE && !LOAD(q->edge) && keys!=HALF)
+    if (keys!=HALF) {
+        if (q->pending) STORE(q->pending,0);
+    } else if (!(previous&(HALF|FULL)) &&
+               (q->phase==IDLE || q->phase==FINISHED)) {
+        if (!q->pending) STORE(q->pending,1);
+    }
+    if (q->phase==LIVE && LOAD(q->phase)==LIVE && !LOAD(q->edge) && keys!=HALF)
         pc_edge(q,q->epoch,clock_ms(),!!(keys&FULL));
 }
 
@@ -209,6 +216,7 @@ u32 pc_complete(struct queue *q,u32 event) {
 u32 pc_input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32)) {
     if (!q->mode || (event!=0x04100078 && event!=0x04100079)) return original(event,arg);
     q->events++;
+    if (!q->source) return original(event,arg);
     struct capture_source *src=LOAD(q->source);
     if (!src || LOAD(q->phase)!=LIVE) return original(event,arg);
     u32 n=LOAD(q->count), tick=clock_ms(), stage=BYTE(CAP+8);
@@ -281,7 +289,11 @@ u32 pc_track(struct queue *q,const struct stamp *t) {
 }
 
 void pc_enter(struct queue *q,u32 request) {
-    if (q->mode==1) { q->measured++; return; }
+    if (q->mode<2) {
+        if (q->mode==1) q->measured++;
+        return;
+    }
+    if (q->phase!=LIVE && q->phase!=SEALED) return;
     if (LOAD(q->phase)!=LIVE && LOAD(q->phase)!=SEALED) return;
     if (!batch_ok(q)) { fault(q,IO_ERROR); return; }
     u32 count=LOAD(q->count);
@@ -393,7 +405,8 @@ static u32 copy_frame(struct queue *q,struct job *j,u32 record) {
 }
 
 u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
-    if (q->mode<2 || (LOAD(q->phase)!=LIVE && LOAD(q->phase)!=SEALED)) return 0;
+    if (q->mode<2 || (q->phase!=LIVE && q->phase!=SEALED)) return 0;
+    if (LOAD(q->phase)!=LIVE && LOAD(q->phase)!=SEALED) return 0;
     u32 ticket=LOAD(q->active);
     if (!ticket || WORD(FILE_SLOT)!=request || WORD(FILE_SLOT+4) || record!=request+0xb0) return 0;
     struct job *j=&q->jobs[ticket-1];
@@ -418,6 +431,7 @@ u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
 // Inspect while the native notification still owns the request. Publish the
 // drain count only AFTER forwarding that notification. Never read it again.
 u32 pc_leave(struct queue *q,u32 request) {
+    if (!q->mode || !q->active) return 0;
     u32 ticket=LOAD(q->active);
     if (!ticket) return 0;
     struct job *j=&q->jobs[ticket-1];
@@ -559,30 +573,50 @@ u32 pc_step(struct queue *q,u32 epoch,u32 now,u32 media) {
 }
 
 // LCD only. The stock LV compositor repaints the backing plane on transitions.
-// Keep our previous pixels per buffer and clear only our own marks.
+// Keep our previous pixels per buffer, skip unchanged draws, and clean only the
+// 12-row icon band (34,560 B) instead of flushing the entire 3 MiB D-cache.
 void pc_icon(struct queue *q) {
-    if ((!q->mode && !q->icon) || BYTE(0xc1825b01)) return;
+    int has_any=(q->icon || q->icon_fb[0] || q->icon_fb[1]);
+    if ((!q->mode && !has_any) || BYTE(0xc1825b01)) return;
     // M15 LCD live plane. Clear on its first inactive commit.
-    u32 live=WORD(0x20145200)&WORD(0x20144110)&1;
-    if (!live && !q->icon) return;
+    u32 live=WORD(0x20145200)&1;
+    if (!live && !has_any) return;
     u32 dim=FW(0x1044b652,u32,u32)(0),handle=WORD(0xc1823da0);
     if (!dim || WORD(dim)!=(720u|(480u<<16)) || !handle) return;
     u32 fb=FW(0x1021553e,u32,u32)(handle);
-    if (!ram(fb,720*480*4) || handle!=WORD(0xc1823da0) || BYTE(0xc1825b01)) return;
+    if (!osd_ram(fb,720u*480u*4u) || handle!=WORD(0xc1823da0) || BYTE(0xc1825b01)) return;
     u32 color=(!live || !q->mode) ? 0 : q->phase==FAULT ? 0xffff4030u :
         q->phase==LIVE && q->cached ? 0xff48ff80u : 0xffe0e0e0u;
-    u32 bars=q->mode==2 ? 3u : q->mode==3 ? 5u : 0u;
+    u32 bars=color ? (q->mode==2 ? 3u : q->mode==3 ? 5u : 0u) : 0u;
+    int m0=(q->icon_fb[0]==fb), m1=(q->icon_fb[1]==fb);
+    if (!color && !m0 && !m1) return;
+    u32 s=m0 ? 0u : m1 ? 1u : (!q->icon_fb[0] ? 0u : !q->icon_fb[1] ? 1u : ((q->icon_meta>>8)&1u));
+    u32 old_col=(m0 || m1) ? q->icon_col[s] : 0u;
+    u32 old_bars=(m0 || m1) ? ((q->icon_meta>>(s*4u))&0xfu) : 0u;
+    if ((m0 || m1) && old_col==color && old_bars==bars) {
+        if (!color) return;
+        volatile u32 *base=(u32 *)fb;
+        if (base[42u*720u+44u]==color && base[53u*720u+63u]==color &&
+            (!bars || base[47u*720u+47u]==color))
+            return;
+    }
+    int dirty=0;
     for (u32 y=0;y<12;y++) for (u32 x=0;x<20;x++) {
         int on=(!x || x==19 || !y || y==11 || (y>=4 && y<8 && x>=3 && x<3+bars*3));
         volatile u32 *p=(u32 *)fb+(42+y)*720+44+x;
+        u32 cur=*p;
         if (on) {
-            if (*p==q->icon || !*p) *p=color;
-        } else if (q->icon && *p==q->icon) {
-            *p=0;
+            if ((cur==old_col || !cur) && cur!=color) { *p=color; dirty=1; }
+        } else if (old_col && cur==old_col) {
+            *p=0; dirty=1;
         }
     }
-    q->icon=color;
-    FW(0x1044ddf2,void,u32)(0);
+    q->icon_fb[s]=color ? fb : 0u;
+    q->icon_col[s]=color;
+    u32 next=color ? (s^1u) : s;
+    q->icon_meta=(q->icon_meta & ~((0xfu<<(s*4u))|0x100u)) | (bars<<(s*4u)) | (next<<8);
+    q->icon=(q->icon_col[0] || q->icon_col[1]) ? (color ? color : (q->icon_col[0] ? q->icon_col[0] : q->icon_col[1])) : 0u;
+    if (dirty) cache(fb+42u*720u*4u,12u*720u*4u,1);
 }
 
 // Serialized task-context entry. The simulator supplies only the unproven
