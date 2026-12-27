@@ -9,6 +9,11 @@ SITES = {
     0x102B0850: "e8680068b0f90210b0f90460",  # playback file index main width/height
     0x102B0454: "b6f900105046c8f010f9b6f902105046c8f010f9",  # normal still-photo File Index writer
     0x102D3934: "03f0b9fa0321226901ebc000",  # MakerNote 0x0016 CropArea JPEG size
+    0x103AE39A: "feb5054600681c460e46",  # final centred photo destination fit
+    0x1033FBEE: "b0f90010b0f90200c901",  # wide main dimensions before UXTB
+    0x1033FA90: "e168b1f99803b1f99a13",  # DCF thumbnail fit, after file/flag checks
+    0x10342E32: "bcf1020f40f200160bd0",  # grid scale (aligned input -> 384-wide)
+    0x103477AA: "022c40f2401140f20010",  # grid consumer, same active dimensions
     0x1033FB00: "30b5bab1052940f28022",      # Playback preview size lookup (standard)
     0x1033FB80: "10b5dab1052940f28022",      # Playback preview size lookup (extended)
     0x1033F85A: "696b049bb1f99c63b34204d1",  # Playback JPEG SOF0 validator
@@ -41,7 +46,7 @@ def install_view(plan, state, funcs):
         ptr = plan.alloc(("A:\\ZFC\\" + filename).encode("ascii") + bytes(1))
         plan.put(state+offset, struct.pack("<I", ptr))
 
-    scratch = plan.alloc(bytes(8192 + 63), name="view_scratch")
+    scratch = plan.alloc(bytes(8192 + 63 + 64), name="view_scratch")
     plan.put(state + 68, struct.pack("<I", scratch))
 
     crop_buf = plan.alloc(bytes(256), name="view_crop_buf")
@@ -102,6 +107,79 @@ def install_view(plan, state, funcs):
         {invoke(0x10378688)}
         pop {{r1,r4,r12,lr}};
         {resume(0x102B0468)}
+    """)
+
+    # Both wrappers 103ae41c/41e tail-call this function. On success
+    # reproduce 103ae3e2..ea (r0 = packed extent; r1-r3 restored).
+    hook(0x103AE39A, "pb_fit", f"""
+        push {{r0-r3,r12,lr}};
+        mov r1,sp; movw r2,#0x101;
+        {constant("r0",state)} {invoke(funcs["view_pb_small_dim"])}
+        cmp r0,#0; beq stock;
+        add sp,#4; pop {{r1-r3,r12,pc}};
+    stock:
+        pop {{r0-r3,r12,lr}};
+        push {{r1-r7,lr}}; mov r5,r0; ldr r0,[r0]; mov r4,r3; mov r6,r1;
+        {resume(0x103AE3A4)}
+    """)
+
+    # One C whitelist for all L/M/S main shapes. No file service here.
+    # Return packed grid dimensions for M15 wide files, zero for native.
+    wide = f"""
+        movw r2,#0x100;
+        {constant("r0",state)} {invoke(funcs["view_pb_small_dim"])}
+        cmp r0,#0;
+    """
+    hook(0x1033FBEE, "pb_class", f"""
+        push {{r0-r3,r12,lr}};
+        ldrh r1,[r0]; ldrh r2,[r0,#2]; orr.w r1,r1,r2,lsl #16;
+        {wide}
+        pop {{r0-r3,r12,lr}}; beq stock;
+        movs r0,#1; bx lr;
+    stock:
+        ldrsh.w r1,[r0]; ldrsh.w r0,[r0,#2]; lsls r1,r1,#7;
+        {resume(0x1033FBF8)}
+    """)
+
+    # Both 1033fd02 and 1033ff46 select the 160x120 DCF path (r5=1).
+    # Reuse the stock exact fit instead of the five fixed thumbnail shapes.
+    hook(0x1033FA90, "pb_thumb_fit", f"""
+        ldr r1,[r4,#12]; ldrsh.w r0,[r1,#0x398]; ldrsh.w r1,[r1,#0x39a];
+        push {{r0-r3,r12,lr}};
+        orr.w r1,r0,r1,lsl #16;
+        {wide}
+        pop {{r0-r3,r12,lr}}; beq stock;
+        {resume(0x1033FAF4)}
+    stock:
+        {resume(0x1033FA9A)}
+    """)
+
+    # 10343112 and 1034311e form a producer/consumer pair. The original
+    # class-1 intermediate is 384x216. Keep the pitch, fit both active heights.
+    hook(0x10342E32, "pb_grid_scale", f"""
+        push {{r0-r3,r12,lr}};
+        orr.w r1,r0,r4,lsl #16;
+        {wide}
+        beq stock;
+        str r0,[sp,#12]; lsrs r0,r0,#16; mov r6,r0;
+        pop {{r0-r3,r12,lr}};
+        {resume(0x10342E66)}
+    stock:
+        pop {{r0-r3,r12,lr}};
+        cmp.w r12,#2; movw r6,#256; beq five_four;
+        {constant("r7",0x10342E3D)} bx r7;
+    five_four:
+        {resume(0x10342E54)}
+    """)
+    hook(0x103477AA, "pb_grid_read", f"""
+        cmp r4,#1; bne stock;
+        ldrh r0,[r7]; cmp.w r0,#384; bne stock;
+        ldrh r0,[r7,#2]; cmp r0,#216; bhi stock;
+        movw r2,#384;
+        {resume(0x103477C6)}
+    stock:
+        cmp r4,#2; movw r1,#320; movw r0,#256;
+        {resume(0x103477B4)}
     """)
 
     # Playback preview size lookups (standard 0x1033FB00 & extended 0x1033FB80).

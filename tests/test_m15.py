@@ -1,5 +1,6 @@
 """Relocated M15.2 Thumb, simulated lens, SD, DISP snapshot, hardware scopes & aspect masks."""
 import struct
+from functools import lru_cache
 import pytest
 
 from test_m14 import Camera, ROOT, SP, LR, R0, PC, STACK, END, words
@@ -19,6 +20,22 @@ LV_UV_POOL0 = 0x8a680000
 CTX = 0xc2d90000
 CW, CH = 720, 480
 W, H, YS, US = 720, 480, 768, 768
+
+
+@lru_cache(maxsize=1)
+def _stock():
+    return (ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi").read_bytes()
+
+
+def _native(c, start, stop):
+    """Load a native region around the already relocated WLCP edits."""
+    pos = start
+    for site, raw in sorted(SITES.items()):
+        if start <= site < stop:
+            c.uc.mem_write(pos, _stock()[pos-0x10020000:site-0x10020000])
+            pos = site + len(bytes.fromhex(raw))
+    if pos < stop:
+        c.uc.mem_write(pos, _stock()[pos-0x10020000:stop-0x10020000])
 
 
 @pytest.fixture
@@ -41,6 +58,8 @@ def run(c, start, end, **regs):
 
 def _setup_scope_env(c, *, nv12=False, pool0=False):
     u = c.uc
+    _native(c, 0x10236118, 0x102364FE)
+    _native(c, 0x1027C000, 0x1027D214)
     lv_y = LV_Y_POOL0 if pool0 else LV_Y_DEFAULT
     lv_uv = LV_UV_POOL0 if pool0 else LV_UV_DEFAULT
     # Map display controller MMIO, scratch buffers, liveview Y/UV, and cached GUI OSD framebuffer.
@@ -518,8 +537,7 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     from zfc_prism.assembly import assemble
     u.mem_write(c.s + 60, words(0, 0))  # scope=0 (histogram off)
     # Load real C 1.81 bytes for 0x10324038..0x1032407B into Unicorn & stub inner helpers
-    from pathlib import Path
-    fw = Path(ROOT.parent / "zfc-qemu/.local/firmware/eg1985_018100.bi").read_bytes()
+    fw = _stock()
     u.mem_write(0x10324038, fw[0x10324038 - 0x10020000:0x1032407C - 0x10020000])
     for stub in (0x10323E50, 0x10323DD4, 0x1032A6E8):
         u.mem_write(stub, bytes.fromhex("7047"))  # bx lr
@@ -600,11 +618,12 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     u.mem_write(0xC2017738, bytes(12))
     u.mem_write(evf_fb, bytes(ecw * ech * 4))
     u.mem_write(c.s + 64, words(1))
+    u.mem_write(0x20141200, words(1))
+    u.mem_write(0x20140110, words(1))
     run_commit(1)
     efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
-    assert efb[20 * ecw + 480] == 0xb8000000
-    assert efb[20 * ecw + 100] == 0
-    assert not any(efb[y * ecw + x] for y in range(484, 529) for x in range(ecw))
+    assert efb[30 * ecw + 480] == efb[509 * ecw + 100] == 0xb8000000
+    assert not any(efb[:30 * ecw]) and not any(efb[510 * ecw:])
 
 
 def test_evf_scope_and_mask(view):
@@ -654,7 +673,7 @@ def test_evf_scope_and_mask(view):
     u.mem_write(0x20140000 + 0x240, words(YS))
     u.mem_write(0x20140000 + 0x250, words(US))
 
-    # Case A: 0xC2017738 empty -> fallback active rect (132, 15)-(828, 479), bottom bar untouched
+    # Case A: 0xC2017738 empty -> centred 3:2 fit on a 4:3 EVF
     u.mem_write(0xc2017738, bytes(12))
     u.mem_write(evf_fb, bytes(ecw * ech * 4))
     u.mem_write(flush_log, words(0xdead))
@@ -665,31 +684,18 @@ def test_evf_scope_and_mask(view):
     # Scope drawn inside EVF hist rect (617,316)-(817,417)
     assert any(efb[y * ecw + x] in (0xff3030ff, 0xff30e830, 0xffff6030)
                for y in range(317, 416) for x in range(618, 816))
-    # Mask inside fallback (132,15)-(828,479); bottom bar y=484..528 untouched
-    assert efb[20 * ecw + 480] == 0xb8000000
-    assert efb[20 * ecw + 100] == 0
-    assert not any(efb[y * ecw + x] for y in range(484, 529) for x in range(ecw))
+    assert efb[30 * ecw + 480] == efb[509 * ecw + 100] == 0xb8000000
+    assert not any(efb[:30 * ecw]) and not any(efb[510 * ecw:])
 
-    # Case B: Live viewport at 0xC2017738 with real sensor source dims (5568, 3712, 100, 20, 860, 480)
-    u.mem_write(0xc2017738, struct.pack("<6h", 5568, 3712, 100, 20, 860, 480))
-    u.mem_write(evf_fb, bytes(ecw * ech * 4))
-    # Reset mask_state via menu/direct write, then re-draw XPAN inside live viewport
-    u.mem_write(c.s + 140, words(0))
+    # Real stock fixed-point conversion. No intervening FB clear: moving
+    # the viewport must retire the old geometry even with the same mask.
+    u.mem_write(0xc2017738, struct.pack("<6h", 1920, 1080, 120, 120, 1800, 960))
     u.mem_write(c.s + 60, words(0, 1))
     _run_hist_hook(c, expect_handled=False)
     efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
-    assert efb[25 * ecw + 100] == 0xb8000000 and efb[25 * ecw + 99] == 0
-    assert efb[25 * ecw + 859] == 0xb8000000 and efb[25 * ecw + 860] == 0
-
-    # Case B2: ry1 = 500 > 484 falls back safely to (132, 15, 696, 464) keeping bottom bar clean
-    u.mem_write(0xc2017738, struct.pack("<6h", 5568, 3712, 100, 20, 860, 500))
-    u.mem_write(evf_fb, bytes(ecw * ech * 4))
-    u.mem_write(c.s + 140, words(0))
-    u.mem_write(c.s + 60, words(0, 1))
-    _run_hist_hook(c, expect_handled=False)
-    efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
-    assert efb[20 * ecw + 132] == 0xb8000000 and efb[20 * ecw + 131] == 0
-    assert not any(efb[y * ecw + x] for y in range(484, 529) for x in range(ecw))
+    assert efb[60 * ecw + 60] == 0xb8000000 and efb[60 * ecw + 59] == 0
+    assert efb[479 * ecw + 899] == 0xb8000000 and efb[479 * ecw + 900] == 0
+    assert efb[30 * ecw + 480] == efb[509 * ecw + 100] == 0
 
     # Case C: HDMI screen=2 falls back natively
     u.mem_write(0xc1825b01, bytes([2]))
@@ -873,3 +879,279 @@ def test_playback_hooks_m152g(view):
         assert u.reg_read(R0 + 4) == 0x8888
         assert u.reg_read(R0) == 0x1e0
         assert u.reg_read(R0 + 2) == (0 if exp_custom else raw_area)
+
+
+# Main, MP[1], MP[2], native DCF active box, grid intermediate.
+CROPS = (
+    ((5568, 2048), (640, 224), (1620, 592), (160, 58), (384, 142)),
+    ((5568, 2368), (640, 272), (1620, 688), (160, 68), (384, 164)),
+    ((5568, 3120), (640, 352), (1620, 896), (160, 90), (384, 216)),
+    ((3712, 3712), (416, 416), (1072, 1072), (120, 120), (256, 256)),
+)
+OBJ, INDEX, PB, PACK, TMP = (0x30060000 + n * 0x1000 for n in range(5))
+
+
+def _wh(w, h):
+    return struct.pack("<HH", w, h)
+
+
+def _dimensions(u, addr):
+    return struct.unpack("<HH", u.mem_read(addr, 4))
+
+
+def _playback(c):
+    """Native C 1.81 functions with file/cache services and GPU replaced."""
+    from unicorn import UC_HOOK_CODE
+    u = c.uc
+    _native(c, 0x1033F700, 0x10347900)
+    _native(c, 0x103785BE, 0x10378908)
+    _native(c, 0x10390A56, 0x10390D00)
+    _native(c, 0x103914DC, 0x10391518)
+    _native(c, 0x1020C87A, 0x1020CA64)
+    # Map the literal table read by the unmodified native thumbnail path.
+    u.mem_map(0x116B9000, 4096)
+    u.mem_map(0xC299A000, 0x10000)
+    _native(c, 0x116B9000, 0x116BA000)
+    u.mem_write(OBJ, words(123, 0, 0, PB))
+    u.mem_write(OBJ + 0x1c, words(PACK))
+    u.mem_write(INDEX, bytes([9 << 4 | 1]))
+    u.mem_write(INDEX + 16, _wh(160, 120))
+    u.mem_write(INDEX + 22, b"\x03")
+    streams = {}
+    grid = []
+
+    def boundary(uc, pc, size, data):
+        a, b, d, e = (uc.reg_read(R0+i) for i in range(4))
+        result = 0
+        assert uc.reg_read(SP) % 8 == 0
+        if pc == 0x1033F8B2:
+            uc.mem_write(b, words(0))
+            uc.mem_write(d, words(INDEX))
+            result = 1
+        elif pc == 0x103A2958:
+            result = 1
+        elif pc == 0x103A2510:
+            assert d == 123 and b in (0, 1, 2) and a in (4, 5)
+            if a in streams:
+                uc.mem_write(e, _wh(*streams[a]))
+            else:
+                result = 0x41F0001
+        elif pc in (0x1038F2F0, 0x1038F2F8):
+            grid.append((_dimensions(uc, a+24), _dimensions(uc, a+28)) if pc == 0x1038F2F0
+                        else (_dimensions(uc, a+4), _dimensions(uc, a+8)))
+        elif pc == 0x10198A44:
+            uc.mem_write(a, bytes(uc.mem_read(b, d)))
+        uc.reg_write(R0, result)
+        uc.reg_write(PC, uc.reg_read(LR))
+
+    for pc in (0x1033F8B2, 0x1033FC22, 0x10390988, 0x10390DF0, 0x10390EE8,
+               0x103A2958, 0x103A2510, 0x10390414, 0x103908FC, 0x1039091E,
+               0x1038F2F0, 0x1038F2F8, 0x10198A44):
+        u.hook_add(UC_HOOK_CODE, boundary, begin=pc, end=pc)
+    return streams, grid
+
+
+def test_native_classifier_thumbnail_and_grid(view):
+    c, u = view, view.uc
+    _, grid = _playback(c)
+    # Execute the original UXTB and both original grid consumers separately.
+    u.mem_write(TMP, _stock()[0x1033FBEE-0x10020000:0x1033FC22-0x10020000])
+    for main, _, _, thumb, fit in CROPS:
+        u.mem_write(PB + 0x398, _wh(*main))
+        if main[1] in (2048, 2368):
+            assert c.call(TMP, PB+0x398) == 4
+        cls = c.call(0x1033FBEE, PB+0x398)
+        assert cls == (4 if main[0] == main[1] else 1)
+        c.call(0x1033FA7C, OBJ, INDEX, 1)
+        assert _dimensions(u, PB+0x39c) == thumb
+        u.mem_write(STACK, words(TMP+256, cls))
+        u.mem_write(TMP+128, _wh(640, 424))
+        c.call(0x10342DE6, OBJ, 0x8a600000, TMP+128, 0x8b000000)
+        c.call(0x1034776C, OBJ, TMP+256, 0x8b000000, cls)
+        assert grid[-2:] == [(fit, fit), (fit, fit)]
+    for main, cls in (((5568, 3712), 0), ((5568, 3128), 1), ((4000, 1600), 4)):
+        u.mem_write(PB + 0x398, _wh(*main))
+        assert c.call(0x1033FBEE, PB+0x398) == c.call(TMP, PB+0x398) == cls
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_native_file_preparation_and_decoder_cache(view, extended):
+    c, u = view, view.uc
+    streams, _ = _playback(c)
+    u.mem_write(INDEX+4, words(1 << 11 if extended else 0))
+    for main, small, large, thumb, _ in CROPS:
+        u.mem_write(INDEX+12, _wh(*main))
+        for fmt in (0, 2):
+            u.mem_write(OBJ+4, bytes([fmt]))
+            streams.update({4: small, 5: large})
+            u.mem_write(PACK, bytes(144))
+            c.call(0x103462AA, OBJ)
+            for off, kind, wh in ((24, 1, main), (48, 4, small), (72, 5, large)):
+                assert c.read(PACK+off, 4) == (kind, 1, *wh)
+            for selector, wh in ((1, small), (2, large), (4, thumb)):
+                u.mem_write(OBJ+6, struct.pack("<H", selector))
+                u.mem_write(PB+0x394, words(1))
+                u.mem_write(c.s+64, words((selector+fmt) % 5))
+                c.call(0x1033FC82, OBJ)
+                assert u.mem_read(OBJ+0x24, 1) == b"\0"
+                assert _dimensions(u, PB+0x398) == main
+                assert _dimensions(u, PB+0x39c) == wh
+                if selector != 1:
+                    continue
+                # Continue through 1034481c -> case 0 -> 10390a56 cache
+                # registration. Stop before the hardware decoder request.
+                u.mem_write(TMP, words(123, 1 << 16, fmt, 1))
+                u.mem_write(TMP+0x34, words(PB))
+                u.mem_write(STACK, words(TMP+256, TMP+512))
+                u.reg_write(SP, STACK)
+                for i, val in enumerate((TMP, 4, 0x8a600000, TMP+768)):
+                    u.reg_write(R0+i, val)
+                # The stock cache advances its index, with 61*16 bytes
+                # per record. Inspect the newly registered slot, not slot 0.
+                bank = 0xC299A8C0
+                slot = bank + _dimensions(u, bank)[1] * 976
+                u.emu_start(0x1034481D, 0x10344B68, count=10000)
+                assert u.reg_read(PC) == 0x10344B68
+                assert _dimensions(u, slot+0x18) == small
+                assert _dimensions(u, slot+0x1c) == small
+                assert _dimensions(u, slot+0x20+0x398) == main
+                assert _dimensions(u, slot+0x20+0x39c) == small
+
+
+def test_raw_and_native_file_fallback(view):
+    c, u = view, view.uc
+    streams, _ = _playback(c)
+    for fmt, main, area, expected in (
+            (0, (5568, 3712), 9, (640, 424)),
+            (0, (5568, 3128), 11, (640, 360)),
+            (0, (3712, 3712), 14, (480, 480)),
+            (1, (5568, 3712), 9, (640, 424)),
+            (2, (5568, 2368), 9, (640, 424))):
+        u.mem_write(OBJ+4, words(fmt | (1 << 16)))
+        u.mem_write(INDEX, bytes([area << 4 | 1]))
+        u.mem_write(INDEX+12, _wh(*main))
+        for bad in (None, (0, 0), (641, 480), (640, 360)):
+            streams.clear()
+            if bad:
+                streams[4] = bad
+            c.call(0x1033FC82, OBJ)
+            assert _dimensions(u, PB+0x39c) == expected
+
+
+def test_panel_flip_retirement_and_evf_pixel_aspect(view):
+    from zfc_prism.assembly import assemble, constant
+    c, u = view, view.uc
+    _setup_scope_env(c)
+    panels = ((OSD_FB, 0x14400000), (0x14600000, 0x14800000))
+    for addr in (*panels[0][1:], *panels[1]):
+        u.mem_map(addr, 0x200000)
+    u.mem_write(0x1021553E, assemble(constant("r0", SCR_DIM+4) + "ldr r0,[r0]; bx lr;", 0x1021553E))
+    u.mem_write(0xC1823D9C+16, words(42))
+    u.mem_write(0x20141200, words(1))
+    u.mem_write(0x20140110, words(1))
+    u.mem_write(0xC2017738, struct.pack("<6h", 1920, 1080, 0, 60, 1920, 1020))
+    u.mem_write(c.s+60, words(0))
+
+    def draw(scr, bank, mask):
+        addr = panels[scr][bank]
+        u.mem_write(SCR_DIM+4, words(addr))
+        u.mem_write(c.s+64, words(mask))
+        u.mem_write(0xC1825B01, bytes([scr]))
+        _run_hist_hook(c, expect_handled=False)
+        w, h = (960, 540) if scr else (720, 480)
+        return memoryview(u.mem_read(addr, w*h*4)).cast("I")
+
+    shade, line = 0xB8000000, 0xE8FFFFFF
+    for mask in (1, 4, 2, 3):
+        for bank in range(2):
+            lcd = draw(0, bank, mask)
+            evf = draw(1, bank, mask)
+            assert not any(evf[:30*960]) and not any(evf[510*960:])
+            # 960 x 480 raster on a 4:3 panel. Effective width is 720.
+            if mask == 4:
+                assert list(evf[270*960:271*960]) == [shade]*160 + [line] + [0]*638 + [line] + [shade]*160
+                assert list(lcd[240*720:241*720]) == [shade]*120 + [line] + [0]*478 + [line] + [shade]*120
+                assert evf[30*960+480] == 0
+            else:
+                rows = (0, 264, 306, 403)[mask]
+                y0 = (480-rows)//2
+                col = [shade]*y0 + [line] + [0]*(rows-2) + [line] + [shade]*(480-rows-y0)
+                assert list(evf[30*960+480:510*960:960]) == col
+                assert list(lcd[360::720]) == col
+                assert evf[270*960+160] == 0
+    for scr in (1, 0):
+        assert not any(draw(scr, 0, 0))
+        # The inactive buffer belongs to Nikon until it becomes current.
+        assert c.read(panels[scr][1]+(30*960*4 if scr else 0))[0] == shade
+        assert not any(draw(scr, 1, 0))
+    assert c.read(c.s+140) == (0,)
+    # Simulated non-LV UI, then movie mode and a dark EVF with LCD still on.
+    for addr, val in ((0xC182CF20, 9), (0xC2016CC4, 1), (0x20141200, 0)):
+        assert any(draw(1, 0, 1))
+        u.mem_write(addr, bytes([val]))
+        assert not any(draw(1, 0, 1))
+        assert not any(draw(1, 1, 1))
+        u.mem_write(addr, bytes([int(val == 0)]))
+
+
+def test_playback_destination_rectangles(view):
+    from zfc_prism.assembly import assemble
+    from zfc_prism.loader.view_assist import resume
+    c, u = view, view.uc
+    _native(c, 0x103ADEA4, 0x103AE442)
+    _native(c, 0x103A8B76, 0x103A8C30)
+    _native(c, 0x103B08BC, 0x103B08D6)
+    u.mem_map(0x116E1000, 4096)
+    _native(c, 0x116E1000, 0x116E2000)
+    # Compare native fallbacks against an independent original entry.
+    addr = 0x103AE39A
+    u.mem_write(TMP, _stock()[addr-0x10020000:addr-0x10020000+10] +
+                assemble(resume(addr+10), TMP+10))
+
+    def fit(main, active, w, h, rot=0, limit=0, native=False):
+        u.mem_write(PB+0x398, _wh(*main) + _wh(*active))
+        u.mem_write(OBJ, _wh(6, 8) + _wh(w, h))
+        c.call(TMP if native else 0x103AE41C, OBJ, PB, limit, rot)
+        return struct.unpack("<4h", u.mem_read(OBJ, 8))
+
+    for scr, w, h in ((0, 720, 480), (1, 960, 540), (1, 1024, 768), (0, 160, 120)):
+        u.mem_write(0xC1825B01, bytes([scr]))
+        for main, small, large, thumb, _ in CROPS:
+            for active in (small, large, thumb, main):
+                if main[0] == main[1] and active in (thumb, main):
+                    continue  # indistinguishable from a native square
+                for rot in range(4):
+                    x, y, dw, dh = fit(main, active, w, h, rot)
+                    assert x == 6+(w-dw)//2 and y == 8+(h-dh)//2
+                    assert 0 < dw <= w and 0 < dh <= h and (dw == w or dh == h)
+                    mw, mh = main[::-1] if rot & 1 else main
+                    if w == 960:
+                        mw, mh = mw*4, mh*3
+                    assert abs(dw*mh-dh*mw) <= max(mw, mh)//2
+    u.mem_write(0xC1825B01, b"\0")
+    assert fit(CROPS[0][0], (640, 224), 720, 480, native=True)[3] == 270
+    assert fit(CROPS[0][0], (640, 224), 720, 480)[3] == 265
+    for main, active, limit in (((5568, 3712), (640, 424), 0), ((5568, 3128), (640, 360), 0),
+                               ((3712, 3712), (480, 480), 0), ((5568, 2048), (640, 424), 0),
+                               ((5568, 2368), (640, 272), 1)):
+        assert fit(main, active, 720, 480, limit=limit) == fit(main, active, 720, 480, limit=limit, native=True)
+
+
+def test_evf_fit_wrap_reference(view):
+    """Run the native second output fit with synthetic panel parameters."""
+    c, u = view, view.uc
+    for start, end in ((0x10189500, 0x1018A000), (0x10198900, 0x10198C00),
+                       (0x101D44CC, 0x101D4500), (0x1020C826, 0x1020CA64),
+                       (0x10235F00, 0x10236500), (0x1027C000, 0x1027D214)):
+        _native(c, start, end)
+    u.mem_map(0xC237C000, 0x1000)
+    u.mem_map(0x116B9000, 4096)
+    _native(c, 0x116B9000, 0x116BA000)
+    u.mem_write(0xC18C886C, words(TMP+16))
+    u.mem_write(TMP+16, _wh(5568, 3712))
+    u.mem_write(0xC237CA3C, struct.pack("<6h", 960, 540, 0, 0, 960, 540))
+    u.mem_write(0xC237CAAA, _wh(960, 540))
+    u.mem_write(0xC237CAB8, words(3, 4))
+    c.call(0x10189DC8, TMP, 2)
+    for addr in (0xC237CAC0, 0xC237CE30):
+        assert struct.unpack("<4h", u.mem_read(addr, 8)) == (0, 30, 960, 510)

@@ -151,6 +151,31 @@ def main():
         for site, expected in ((0x102d2ad8, 5568), (0x102d2af6, 2048)):
             s.input(site, [block+288, block+192, block+224])
             assert read(block+296, 2) == expected
+        # Exercise the loaded edits with synthetic file records in the idle
+        # thumbnail workspace. No native gallery navigation or JPEG engine.
+        obj, entry, desc, box = block+512, block+576, block+640, block+1664
+
+        def write(addr, data):
+            assert s.remote.command(f"M{addr:x},{len(data):x}:" + data.hex()) == "OK"
+
+        write(obj, struct.pack("<4I", 1, 0, 0, desc))
+        write(entry+22, b"\x03")
+        fits = []
+        for mw, mh, sw, sh, cls, tw, th, dw, dh in (
+                (5568, 2048, 640, 224, 1, 160, 58, 720, 265),
+                (5568, 2368, 640, 272, 1, 160, 68, 720, 306),
+                (5568, 3120, 640, 352, 1, 160, 90, 720, 403),
+                (3712, 3712, 416, 416, 4, 120, 120, 480, 480)):
+            write(desc+0x398, struct.pack("<4H", mw, mh, sw, sh))
+            ret = s.input(0x1033fbee, [desc+0x398])
+            assert int(ret["registers"]["r0"], 16) == cls
+            write(box, struct.pack("<4H", 0, 0, 720, 480))
+            s.input(0x103ae41c, [box, desc, 0, 0])
+            assert read(box+4) == dw | (dh << 16)
+            assert read(box) == (720-dw)//2 | (((480-dh)//2) << 16)
+            s.input(0x1033fa7c, [obj, entry, 1])
+            assert read(desc+0x39c) == tw | (th << 16)
+            fits.append(dict(main=[mw, mh], lcd=[dw, dh], thumbnail=[tw, th]))
         # Go back to root -> row 0 (Status) to trigger VIEWLOG.BIN export
         key(ui.KEY_LEFT)
         for _ in range(3):
@@ -181,6 +206,7 @@ def main():
     assert "Z30_LAB_UNMODELED" not in dev and "Z30_COPY_REJECT" not in dev
     result = dict(
         passed=True,
+        camera_verified=False,
         sha256=info["sha256"],
         bytes=len(blob),
         scenarios=[
@@ -190,6 +216,7 @@ def main():
                 rows=6,
                 frames=frames,
                 simulated_mm10=505,
+                simulated_playback_fits=fits,
                 simulated_exif=[5568, 2048],
                 zebra=1,
                 threshold=235,

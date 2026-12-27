@@ -1,5 +1,12 @@
-/* C 1.81 live view & M15.2 hardware scopes / aspect masks.
- * Only the menu thread does file I/O. Zero floats, zero .rodata, zero jump tables. */
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30
+ * See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+ * Adapted per-file preview checks and current-surface retirement from
+ * features/aspect/{raw_playback,mask}.py for Z fc.
+ *
+ * C 1.81 live view & M15.2 hardware scopes / aspect masks.
+ * Playback queries stay on the native file preparation path. Zero floats, zero .rodata, zero jump tables. */
 #define VIEW_PAGE 963u
 #define VIEW_TITLE 270u
 #define S_VIEW 51u
@@ -226,75 +233,67 @@ static U view_rgb_blend(U bits) {
     return 0u;
 }
 
+/* Match 1032a1c8..1f4 including the native fixed-point edge rounding.
+ * 10235f36 subtracts endpoints (the right and bottom are exclusive). */
 static void view_active_rect(U scr, U cw, U ch, U *ix0, U *iy0, U *iw, U *ih) {
-    if (scr == 1u) {
-        /* C 1.81 EVF live-view viewport at 0xC2017738: 6 int16_t (src_w, src_h, rx0, ry0, rx1, ry1) */
-        U sw = (U)HALF(0xc2017738u);
-        U sh = (U)HALF(0xc201773au);
-        int rx0 = (int)(int16_t)HALF(0xc201773cu);
-        int ry0 = (int)(int16_t)HALF(0xc201773eu);
-        int rx1 = (int)(int16_t)HALF(0xc2017740u);
-        int ry1 = (int)(int16_t)HALF(0xc2017742u);
-        if (sw >= 320u && sh >= 240u && rx0 >= 0 && ry0 >= 0 &&
-            rx1 > rx0 && ry1 > ry0 && (U)rx1 <= cw && (U)ry1 <= 484u &&
-            (U)(rx1 - rx0) >= 320u && (U)(ry1 - ry0) >= 240u) {
-            *ix0 = (U)rx0;
-            *iy0 = (U)ry0;
-            *iw = (U)(rx1 - rx0);
-            *ih = (U)(ry1 - ry0);
-            return;
-        }
-        /* Fallback 3:2 active area inside 960x540 EVF, clear of bottom bar (y=484..528) */
-        *ix0 = 132u; *iy0 = 15u; *iw = 696u; *ih = 464u;
-        return;
-    }
-    *ix0 = 0u; *iy0 = 0u; *iw = cw; *ih = ch;
+    *ix0 = *iy0 = 0u; *iw = cw; *ih = ch;
+    if (!scr) return;
+    /* 4:3 panel / 16:9 raster => 3:4 pixel aspect. A centred 3:2
+     * fit uses 960 x 480. A live native viewport takes precedence. */
+    *iy0 = 30u; *ih = 480u;
+    int16_t src[6], dst[6];
+    for (U i=0; i<6; ++i) src[i]=(int16_t)HALF(0xc2017738u+2u*i);
+    if (src[0]<320 || src[1]<240 || src[2]<0 || src[3]<0 ||
+        src[4]<=src[2] || src[5]<=src[3] || src[4]>src[0] || src[5]>src[1]) return;
+    dst[0]=960; dst[1]=540;
+    typedef void (*scale_fn)(const int16_t *, const int16_t *, const int16_t *, int16_t *, U);
+    ((scale_fn)(uintptr_t)0x10236175u)(src,dst,src+2,dst+2,0x20u);
+    if (dst[2]<0 || dst[3]<0 || dst[4]>960 || dst[5]>540 ||
+        dst[4]-dst[2]<320 || dst[5]-dst[3]<240) return;
+    *ix0=dst[2]; *iy0=dst[3]; *iw=dst[4]-dst[2]; *ih=dst[5]-dst[3];
 }
 
-static void view_clear_mask_pixels(volatile U *fb, U cw, U ch, U ix0, U iy0, U iw, U ih) {
-    U ix1 = ix0 + iw, iy1 = iy0 + ih;
-    if (ix1 > cw) ix1 = cw;
-    if (iy1 > ch) iy1 = ch;
-    for (U y = iy0; y < iy1; y++) {
-        volatile U *row = fb + y * cw;
-        for (U x = ix0; x < ix1; x++) {
-            U px = row[x];
-            if (px == VIEW_MASK_SHADE || px == VIEW_MASK_LINE) row[x] = 0u;
+/* Use the same JPEG-aligned fractions in both directions. An EVF pixel
+ * is not square, so scale relative to the active 3:2 picture on each axis. */
+static U view_inner_span(U mask, U iw, U ih) {
+    if (mask==4u) return view_udiv(iw*3712u,5568u);
+    U rows=mask==1u ? 2048u : mask==2u ? 2368u : 3120u;
+    return view_udiv(ih*rows,3712u);
+}
+
+static void view_erase_band(volatile U *fb,U cw,U x,U y,U w,U h) {
+    for (U j=0;j<h;j++) {
+        volatile U *row=fb+(y+j)*cw+x;
+        for (U i=0;i<w;i++) {
+            U px=row[i];
+            if (px==VIEW_MASK_SHADE || px==VIEW_MASK_LINE) row[i]=0;
         }
+    }
+}
+
+static void view_clear_mask_pixels(volatile U *fb,U cw,U x,U y,U w,U h,U mask) {
+    U span=view_inner_span(mask,w,h);
+    U pad=((mask==4u ? w : h)-span)>>1;
+    U end=pad+span-1u;
+    if (mask==4u) {
+        view_erase_band(fb,cw,x,y,pad+1u,h);
+        view_erase_band(fb,cw,x+end,y,w-end,h);
+    } else {
+        view_erase_band(fb,cw,x,y,w,pad+1u);
+        view_erase_band(fb,cw,x,y+end,w,h-end);
     }
 }
 
 static void view_draw_mask_rect(volatile U *fb, U cw, U ix0, U iy0, U iw, U ih, U mask) {
     U cx0 = ix0, cy0 = iy0, cx1 = ix0 + iw, cy1 = iy0 + ih;
-    U horiz = 1u;
-    /* Exact JPEG-aligned crop fractions for 5568x3712 outputs */
-    if (mask == 1u) {
-        U ch_c = view_udiv(ih * 2048u, 3712u);
-        if (ch_c < ih && ch_c >= 2u) {
-            cy0 = iy0 + ((ih - ch_c) >> 1);
-            cy1 = cy0 + ch_c;
-        }
-    } else if (mask == 2u) {
-        U ch_c = view_udiv(ih * 2368u, 3712u);
-        if (ch_c < ih && ch_c >= 2u) {
-            cy0 = iy0 + ((ih - ch_c) >> 1);
-            cy1 = cy0 + ch_c;
-        }
-    } else if (mask == 3u) {
-        U ch_c = view_udiv(ih * 3120u, 3712u);
-        if (ch_c < ih && ch_c >= 2u) {
-            cy0 = iy0 + ((ih - ch_c) >> 1);
-            cy1 = cy0 + ch_c;
-        }
-    } else if (mask == 4u) {
-        U cw_c = view_udiv(iw * 3712u, 5568u);
-        if (cw_c < iw && cw_c >= 2u) {
-            cx0 = ix0 + ((iw - cw_c) >> 1);
-            cx1 = cx0 + cw_c;
-        }
-        horiz = 0u;
+    U horiz=mask!=4u;
+    U span=view_inner_span(mask,iw,ih);
+    if (horiz) {
+        cy0+=((ih-span)>>1);
+        cy1=cy0+span;
     } else {
-        return;
+        cx0+=((iw-span)>>1);
+        cx1=cx0+span;
     }
     U ix1 = ix0 + iw, iy1 = iy0 + ih;
     if (horiz) {
@@ -327,23 +326,59 @@ static void view_draw_mask_rect(volatile U *fb, U cw, U ix0, U iy0, U iw, U ih, 
     }
 }
 
-/* Self-clearing framing mask tracked per panel (bits 0..3 LCD, bits 4..7 EVF). */
-static void view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch) {
-    U shift = scr * 4u;
-    U old_m = (v->mask_state >> shift) & 0xfu;
-    U new_m = (v->mask > 0u && v->mask <= 4u) ? v->mask : 0u;
-    if (old_m == 0u && new_m == 0u) return;
-    U ix0 = 0u, iy0 = 0u, iw = cw, ih = ch;
-    view_active_rect(scr, cw, ch, &ix0, &iy0, &iw, &ih);
-    if (old_m != 0u && old_m != new_m) {
-        view_clear_mask_pixels(fb, cw, ch, ix0, iy0, iw, ih);
+/* The aligned 8 KiB scope arena is followed by four independent records.
+ * An address is an identity only. Never access a retired or off-screen FB. */
+struct view_mask_slot {
+    U addr, mask;
+    uint16_t x,y,w,h;
+};
+_Static_assert(sizeof(struct view_mask_slot)*4u==64u,"view mask history");
+
+static int view_live_photo(U scr) {
+    /* 1030e21c UI state, live dial branch at 102f4bf4, photo snapshot.
+     * A still-active LCD plane must not authorize drawing into the EVF. */
+    U ui=BYTE(0xc182cf20u);
+    if ((ui!=0u && ui!=0x12u && ui!=0x15u) || BYTE(0xc2016cc4u)) return 0;
+    U base=scr ? 0x20140000u : 0x20144000u;
+    return (RD(base+0x1200u) & RD(base+0x110u) & 1u) != 0u;
+}
+
+static int view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch) {
+    if (!v->scratch) return 0;
+    struct view_mask_slot *slots=(struct view_mask_slot *)(uintptr_t)
+        (((v->scratch+63u)&~63u)+8192u);
+    U i=scr*2u, addr=PTR(fb);
+    U mask=v->mask;
+    if (mask>4u || !view_live_photo(scr)) mask=0;
+    if (slots[i].addr!=addr && slots[i+1].addr==addr) ++i;
+    if (slots[i].addr!=addr) {
+        if (!mask) return 0;
+        if (slots[i].mask) ++i;
+        if (slots[i].mask) {
+            /* A third address indicates surface reallocation.
+             * Recycle the older one without following its pointer. */
+            i=scr*2u+((v->mask_state>>(8u+scr))&1u);
+        }
+        slots[i].addr=addr;
+        slots[i].mask=0;
     }
-    if (new_m != 0u) {
-        view_draw_mask_rect(fb, cw, ix0, iy0, iw, ih, new_m);
+    struct view_mask_slot *old=&slots[i];
+    if (!mask && !old->mask) return 0;
+    U x=0,y=0,w=cw,h=ch;
+    if (mask) view_active_rect(scr,cw,ch,&x,&y,&w,&h);
+    if (BYTE(VIEW_SCR_ADDR)!=scr) return 0;
+    if (old->mask && (old->mask!=mask || old->x!=x || old->y!=y || old->w!=w || old->h!=h))
+        view_clear_mask_pixels(fb,cw,old->x,old->y,old->w,old->h,old->mask);
+    if (mask) {
+        view_draw_mask_rect(fb,cw,x,y,w,h,mask);
+        old->x=x; old->y=y; old->w=w; old->h=h;
     }
-    U state = v->mask_state & ~(0xfu << shift);
-    state |= (new_m << shift);
-    v->mask_state = state;
+    old->mask=mask;
+    U next=1u<<(8u+scr);
+    v->mask_state=(v->mask_state & ~(next | (1u<<i))) |
+        ((i&1u) ? 0u : next) | (mask ? (1u<<i) : 0u);
+    if (!(v->mask_state&15u)) v->mask_state=0u;
+    return 1;
 }
 
 static volatile U *view_get_canvas(struct view *v, U *scr_out, U *cw_out, U *ch_out) {
@@ -641,15 +676,11 @@ void view_mask_overlay(struct view *v) {
     if (!v) return;
     U scr_now = BYTE(VIEW_SCR_ADDR);
     if (scr_now > 1u) return;
-    U shift = scr_now * 4u;
-    U old_m = (v->mask_state >> shift) & 0xfu;
-    U new_m = (v->mask > 0u && v->mask <= 4u) ? v->mask : 0u;
-    if (new_m == 0u && old_m == 0u) return;
+    if (!v->mask && !(v->mask_state & (3u << (scr_now*2u)))) return;
     U scr = 0u, cw = 0u, ch = 0u;
     volatile U *fb = view_get_canvas(v, &scr, &cw, &ch);
     if (!fb) return;
-    view_apply_mask(v, fb, scr, cw, ch);
-    CALL1(VIEW_FLUSH_FN, scr == 1u ? 1u : 0u);
+    if (view_apply_mask(v, fb, scr, cw, ch)) CALL1(VIEW_FLUSH_FN, scr);
 }
 
 /* Called from Thumb hook at 0x10323556. Returns 1 if scope replaced stock draw, 0 to fall through. */
@@ -746,23 +777,29 @@ static U view_m15_preview_for_mask(U mask, U small) {
 /* Playback preview size lookup (0x1033FB00 standard & 0x1033FB80 extended). */
 U view_pb_preview(struct view *v, U pb_obj, U area, U small) {
     if (!v || !pb_obj) return 0u;
-    if (BYTE(pb_obj + 4u) != 0u) return 0u; /* JPEG only; keep RAW/NEF stock */
-    U desc = RD(pb_obj + 12u);
-    if (!desc) return 0u;
-    U allow_sq = 0u;
-    if (area == 0u || area == 1u) allow_sq = 1u; /* 0x1033FB5C maps DX area 9 -> 1 */
-    else if (area != 0xffu) return 0u;           /* 0x1033FB80 passes 0xff: non-square only */
-    U mw = (U)HALF(desc + 0x398u);
-    U mh = (U)HALF(desc + 0x39au);
-    U mask = view_m15_mask_for_main(mw, mh, allow_sq);
-    if (!mask) return 0u;
+    U type=BYTE(pb_obj+4u);
+    U desc=RD(pb_obj+12u);
+    if (type>2u || !desc || small>1u) return 0u;
+    U mw=HALF(desc+0x398u), mh=HALF(desc+0x39au);
+    U mask=view_m15_mask_for_main(mw,mh,1u);
+    if (!mask || (area>1u && area!=0xffu)) return 0u;
+    /* A native square and a cropped DX square can have identical main
+     * dimensions. Extended callers supply no area. For ambiguous records
+     * and RAW/paired objects require proof from this file's actual stream.
+     * 1033ff14..28 supplies the ABI. Never query from a draw/decode hook. */
+    if (type || (area==0xffu && mask==4u)) {
+        U id=RD(pb_obj), wh=0u;
+        typedef U (*query_fn)(U,U,U,U *);
+        if (!id || ((query_fn)(uintptr_t)0x103a2511u)(small ? 4u : 5u,type,id,&wh) ||
+            wh!=view_m15_preview_for_mask(mask,small)) return 0u;
+    }
     v->pb_hits++;
     return view_m15_preview_for_mask(mask, small);
 }
 
 /* Playback JPEG SOF0 validator (0x1033F85A): accept actual cropped MP[1]/MP[2]/main dims & sync desc. */
 U view_pb_sof_match(struct view *v, U desc, U aw, U ah) {
-    if (!v || !desc || !aw || !ah) return 0u;
+    if (!v || !desc || !aw || !ah || aw>5568u || ah>3712u) return 0u;
     U mw = (U)HALF(desc + 0x398u);
     U mh = (U)HALF(desc + 0x39au);
     U mask = view_m15_mask_for_main(mw, mh, 1u);
@@ -779,9 +816,60 @@ U view_pb_sof_match(struct view *v, U desc, U aw, U ah) {
     return 1u;
 }
 
+/* 103ae39a receives {origin,extent}, descriptor, no-upscale and rotation.
+ * Work on the destination only. The decoder/cache keep their actual pitch
+ * and SOF dimensions. Do not treat a native square as proof of an M15 file. */
+static U view_pb_fit(U args) {
+    U box=RD(args), desc=RD(args+4u), limit=RD(args+8u), rot=RD(args+12u);
+    if (!box || !desc || rot>3u) return 0u;
+    U mw=HALF(desc+0x398u), mh=HALF(desc+0x39au);
+    U mask=view_m15_mask_for_main(mw,mh,1u);
+    if (!mask) return 0u;
+    U aw=HALF(desc+0x39cu), ah=HALF(desc+0x39eu);
+    U active=aw|(ah<<16);
+    if (active!=view_m15_preview_for_mask(mask,1u) &&
+        active!=view_m15_preview_for_mask(mask,0u) &&
+        !(mask!=4u && aw==mw && ah==mh) &&
+        !(mask!=4u && aw==160u && ah==((view_udiv(160u*mh,mw)+1u)&~1u))) return 0u;
+    U w=HALF(box+4u), h=HALF(box+6u);
+    if (!w || !h || w>4096u || h>4096u) return 0u;
+    if (rot&1u) {
+        U t=mw; mw=mh; mh=t;
+        t=aw; aw=ah; ah=t;
+    }
+    if (limit==1u && aw<w && ah<h) return 0u;
+    /* Only a full EVF raster is in non-square OSD units. A logical 4:3
+     * viewport and grid cells already use their own native coordinates. */
+    if (w==960u && h==540u && BYTE(VIEW_SCR_ADDR)==1u) {
+        mw*=4u; mh*=3u;
+    }
+    U dw=w, dh=h;
+    if (w*mh>h*mw) dw=view_udiv(h*mw+mh/2u,mh);
+    else dh=view_udiv(w*mh+mw/2u,mw);
+    if (!dw || !dh) return 0u;
+    WR16(box,HALF(box)+(w-dw)/2u);
+    WR16(box+2u,HALF(box+2u)+(h-dh)/2u);
+    WR16(box+4u,dw);
+    WR16(box+6u,dh);
+    return dw|(dh<<16);
+}
+
 /* Playback decoder buffer geometry (0x1034448C & 0x10344A48) for DX cropped JPEGs. */
 U view_pb_small_dim(struct view *v, U entry, U raw_area) {
     if (!v || !entry) return 0u;
+    /* The fixed M15 kernel export serves two private requests as well as
+     * the native four-bit raw area. 0x101 passes the four saved arguments. */
+    if (raw_area==0x101u) return view_pb_fit(entry);
+    /* Private selector outside the four-bit area enum. The classifier,
+     * thumbnail fit and grid scaler have a packed main size, no index.
+     * Restrict the override to M15 wide photos. Square already fits.
+     * Round to even rows inside the native 384 x 216 allocation. */
+    if (raw_area==0x100u) {
+        U w=entry&65535u, h=entry>>16;
+        if (!view_m15_mask_for_main(w,h,0u)) return 0u;
+        U rows=(view_udiv(384u*h,w)+1u)&~1u;
+        return 384u | (rows<<16);
+    }
     if (raw_area != 9u && raw_area != 0u) return 0u;
     U mw = CALL1(0x10378678u, entry);
     U mh = CALL1(0x10378682u, entry);
