@@ -437,10 +437,26 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
         uc.mem_write(hs_ptrs + s * 4, struct.pack("<I", hs_data + s * 64))
     uc.mem_write(desc + 0x68, struct.pack("<I", hs_ptrs))
 
+    # An in-flight MIPU callback excludes both ON and OFF before property changes.
+    busy = box_addr + 32
+    uc.mem_write(busy, struct.pack("<I", 1))
+    snapshot = bytes(uc.mem_read(box_addr, 888))
+    for slot in (1, 0):
+        assert _call(uc, CODE_BASE + syms["np3_select_slot"], box_addr, slot, 0, 0) == 0
+    assert uc.mem_read(box_addr, 888) == snapshot and not any(calls.values())
+    uc.mem_write(busy, bytes(4))
+
     # Select slot 1 -> locks Picture Control (0x0526) to Standard (1)
     rc = _call(uc, CODE_BASE + syms["np3_select_slot"], box_addr, 1, 0, 0)
     assert rc == 1
     assert pc_val[0] == 1 and calls["prop_set"] == [1]
+
+    assert uc.mem_read(busy, 4) == bytes(4)
+    uc.mem_write(busy, struct.pack("<I", 1))
+    _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9C9A + 5)
+    assert not calls["cmat"] and not calls["latch"]
+    assert uc.mem_read(busy, 4) == struct.pack("<I", 1)
+    uc.mem_write(busy, bytes(4))
 
     # Run LV MIPU hook (0x100C9C9A + 5)
     _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9C9A + 5)

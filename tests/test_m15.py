@@ -719,7 +719,10 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     # The output control, not the channel-1 configuration byte, gates OSD.
     u.mem_write(DISP_MMIO+0x110, words(0))
     u.mem_write(evf_fb + (42*ecw + 99)*4, words(0))
-    run_commit(1)
+    for _ in range(4):
+        run_commit(1)
+        if c.cleans:
+            break
     assert c.cleans == [(evf_fb + (42*ecw + 96)*4, 64)]
     assert struct.unpack_from("<8I", c.viewlog(), 96)[2] == 0x11
 
@@ -731,8 +734,38 @@ def test_self_clearing_mask_and_overlay_without_hist(view):
     assert not c.cleans
 
 
+def test_mask_read_budget_and_repair(view):
+    from unicorn import UC_HOOK_MEM_READ
+    c, u = view, view.uc
+    _setup_scope_env(c)
+    u.mem_write(c.s+60, words(0, 1))
+    reads = 0
+
+    def count_bytes(uc, access, addr, size, value, data):
+        nonlocal reads
+        reads += size
+
+    u.hook_add(UC_HOOK_MEM_READ, count_bytes, begin=OSD_FB, end=OSD_FB+CW*CH*4-1)
+    _run_hist_hook(c, expect_handled=False)
+    holes = [OSD_FB + (y*CW+17)*4 for y in range(4)]
+    for addr in holes:
+        u.mem_write(addr, words(0))
+    c.cleans.clear()
+    for _ in range(4):
+        reads = 0
+        _run_hist_hook(c, expect_handled=False)
+        assert reads == 0
+        c.call("view_mask_overlay", c.s)
+        assert 0 < reads < 218 * CW * 4 // 3
+    assert all(c.read(addr) == (0xb8000000,) for addr in holes)
+    assert sorted(c.cleans) == [(addr & ~63, 64) for addr in holes]
+    _clear_osd(c)
+    c.call("view_mask_overlay", c.s)
+    assert sum(p != 0 for p in _read_osd_words(c)) == 218 * CW
+
+
 def test_evf_scope_and_mask(view):
-    """EVF (screen==1, 960x540) uses shared internal pipe 0x20144000, EVF hist rect, viewport 0xC2017738 & flush(1)."""
+    """EVF (screen==1, 960x540) uses shared internal pipe 0x20144000, EVF hist rect, viewport 0xC2017738 & local clean."""
     c = view
     _setup_scope_env(c)
     u = c.uc
@@ -773,7 +806,8 @@ def test_evf_scope_and_mask(view):
     u.mem_write(flush_log, words(0xdead))
     u.mem_write(c.s + 60, words(1, 1))  # RGB + XPAN
     _run_hist_hook(c, expect_handled=True)
-    assert c.read(flush_log)[0] == 1
+    assert c.read(flush_log)[0] == 0xdead
+    assert c.cleans[-101:] == [(evf_fb + (y*ecw+608)*4, 224*4) for y in range(316, 417)]
     efb = struct.unpack(f"<{ecw * ech}I", u.mem_read(evf_fb, ecw * ech * 4))
     # Scope drawn inside EVF hist rect (617,316)-(817,417)
     assert any(efb[y * ecw + x] in (0xff3030ff, 0xff30e830, 0xffff6030)

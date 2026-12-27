@@ -529,7 +529,11 @@ class Camera:
 
     def file_open(self, path, flags):
         name = self.text(path)
-        if flags == 0x301:
+        if flags == 0x101:
+            if name in self.files:
+                return 0x80000002
+            self.files[name] = b""
+        elif flags == 0x301:
             if self.options["cfg_write_fail"] and name.endswith("LPV.BIN"):
                 return -1
             self.files[name] = b""
@@ -714,6 +718,36 @@ class LivePhotoTests(unittest.TestCase):
         self.assertEqual(camera.files[SRC_JPG], shared()["jpeg"])
         self.assertEqual(camera.fed % 3, 0)
 
+    def test_full_package_relocated_session(self):
+        from hashlib import sha256
+        from zfc_prism.wlcp import relocate, unpack_wlcp
+
+        out = ROOT / "outputs/phase4/live-photo/with-full"
+        info = json.loads((out / "static.json").read_text())
+        blob = (out / "WL.PAT").read_bytes()
+        assert sha256(blob).hexdigest() == info["sha256"]
+        patch = unpack_wlcp(blob)
+        c = Camera(self.SHOT)
+        base = 0xC4000000
+        c.u.mem_map(base, 0x100000)
+        c.u.mem_write(base, relocate(patch.tail, patch.relocs, base-LINK_BASE))
+        for e in patch.edits:
+            c.u.mem_write(e.address, relocate(e.replacement, e.relocs, base-LINK_BASE))
+        offsets = info["offsets"]
+        c.f = dict(fields=info["fields"], callback=base+offsets["callback"],
+                   functions={k: base+offsets[k] for k in lp.EXPORTS})
+        c.state = base+offsets["state"]
+        c.call(c.f["functions"]["lp_init"], c.state, 0, 0, check_abi=True)
+        self.assertEqual(c.field("pre_mode_ptr"), base+offsets["pre_mode"])
+        c.set("mode", LIVE)
+        c.files[DST_JPG] = b"prior"
+        c.ticks(9000)
+        self.assertEqual(c.finish(), [])
+        self.result(c, "saved")
+        self.assertEqual(c.files[DST_JPG], b"prior")
+        self.check_file(c.files[DST_JPG_NEXT], c.field("clip_count"), c.field("clip_first"))
+        c.call(c.f["functions"]["lp_status"], c.state, check_abi=True)
+
     def test_non_blank_user_comment_is_preserved(self):
         camera = run(self.SHOT, until=9000, jpeg=shared()["jpeg_named"])
         self.assertEqual(camera.finish(), [])
@@ -837,6 +871,101 @@ class LivePhotoTests(unittest.TestCase):
         camera = run(self.SHOT, until=9000, write_limit=300000)
         self.result(camera, "write")
         self.assertEqual((camera.finish(), len(camera.files)), ([], 1))
+
+    def test_invalid_final_slot_never_reaches_dma(self):
+        end = ID1D + 5 * 0x339800
+
+        class OffsetCamera(Camera):
+            def advance(self, ms):
+                super().advance(ms)
+                if self.events and self.events[-1][0] == 0x100EDC2C:
+                    for i in range(2):
+                        d = EVENT + i * 0x68 + 0x2C
+                        if self.get(d) == end - 0x339800:
+                            self.put(d, end - 256, end - 256 + 0x226500)
+
+        for mode in (PROBE, LIVE):
+            c = OffsetCamera(self.SHOT)
+            c.set("mode", mode)
+            c.ticks(9000)
+            self.assertTrue(c.copies)
+            for src, *_, length in c.copies:
+                if ID1D <= src < ID2E:
+                    self.assertLessEqual(src + length, end)
+            self.assertEqual(c.finish(), [])
+
+    def test_access_unit_overrun_fails_before_dma(self):
+        class BadAU(Camera):
+            def kick(self):
+                rc = super().kick()
+                if rc and self.emitted > 60:
+                    batch = next(e[2] for e in self.events if len(e) == 3 and e[1] == 0x420B0003)
+                    self.put(batch + 8, ID2E + (192 << 20) - 64, 128)
+                return rc
+
+        c = BadAU(self.SHOT)
+        c.set("mode", LIVE)
+        c.ticks(9000)
+        self.result(c, "clip")
+        self.assertEqual(c.finish(), [])
+        self.assertNotIn(DST_JPG, c.files)
+
+    def test_create_error_does_not_truncate_or_delete(self):
+        class CreateError(Camera):
+            def file_open(self, path, flags):
+                if self.text(path) == DST_JPG:
+                    if flags == 0:
+                        return -1
+                    if flags == 0x101:
+                        return 0x80001001
+                return super().file_open(path, flags)
+
+        c = CreateError(self.SHOT)
+        c.files[DST_JPG] = b"existing"
+        c.set("mode", LIVE)
+        c.ticks(9000)
+        self.result(c, "write")
+        self.assertEqual(c.files, {DST_JPG: b"existing", SRC_JPG: shared()["jpeg"]})
+        self.assertEqual(c.finish(), [])
+
+    def test_nonidle_profile_recovery_returns_to_worker(self):
+        c = run(self.SHOT, shot_ms=30000, until=9000)
+        self.assertLess(c.now, 9500)
+        self.assertEqual((c.field("step"), c.field("owned"), c.exits, c.profile()), (0, 1, 0, 3))
+        self.assertEqual(c.call(c.f["functions"]["lp_status"], c.state), 2)
+        self.assertEqual(c.call(c.f["functions"]["lp_select"], c.state, OFF), 0)
+        self.assertEqual(c.field("mode"), LIVE)
+        c.ticks(39000)
+        self.assertEqual(c.finish(), [])
+        self.assertEqual(c.exits, 1)
+
+    def test_stop_timeout_keeps_profile_until_confirmation(self):
+        c = run(self.SHOT, stop_after=22000, until=21000)
+        self.assertLess(c.now, 21500)
+        self.assertEqual((c.field("hold"), c.field("owned"), c.exits, c.profile()), (1, 1, 0, 3))
+        c.ticks(31000)
+        self.assertEqual(c.finish(), [])
+        self.assertEqual(c.field("hold"), 0)
+
+    def test_probe_failures_do_not_report_success(self):
+        for kind in ("open", "short", "write", "close", "dma", "heap"):
+            with self.subTest(kind=kind):
+                c = Camera(self.SHOT, heap=1 if kind == "heap" else HEAP_BYTES)
+                c.set("mode", PROBE)
+                if kind == "open":
+                    c.calls[0x102C63D4] = lambda: -1
+                elif kind == "short":
+                    c.calls[0x102C647A] = lambda fd, buf, n, done: c.put(done, n-1)
+                elif kind == "write":
+                    c.options["write_limit"] = 0
+                elif kind == "close":
+                    c.calls[0x102C63FE] = lambda fd: c.file_close(fd) or 1
+                elif kind == "dma":
+                    c.calls[0x101E072E] = lambda: 1
+                c.ticks(8000)
+                self.result(c, "low_memory" if kind == "heap" else "write")
+                self.assertEqual(c.finish(), [])
+                self.assertNotIn(r"A:\WL_LIVE.YUV", c.files)
 
     def test_existing_file_is_kept(self):
         camera = Camera(self.SHOT)

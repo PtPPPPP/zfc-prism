@@ -157,6 +157,7 @@ struct live {
     u32 clip_raw, clip, clip_lo, clip_first, clip_count, clip_head;
     u32 key_us;
     u32 trace_head[4], trace[LP_TRACE_ENTRIES * 8];
+    u32 deferred_at, old_cb0, old_cb1, closing;
 };
 
 _Static_assert(offsetof(struct live, cfg) == 64, "DMA line");

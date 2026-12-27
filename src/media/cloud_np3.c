@@ -221,6 +221,10 @@ U np3_scan_slots(struct np3_box *box) {
 
 U np3_select_slot(struct np3_box *box, U slot, U m11_box, U fn_m11_select_slot) {
     if (!box || slot > NP3_SLOTS) return 0u;
+    if (slot && !(box->entries[slot - 1u].flags & 2u)) return 0u;
+    /* The hook reads all 848 bytes through the last MIPU write. Never spin
+     * inside the camera callback or publish half a preset on contention. */
+    if (__atomic_exchange_n(&box->busy, 1u, __ATOMIC_ACQUIRE)) return 0u;
     if (slot == 0u) {
         box->slot = 0u;
         box->active_valid = 0u;
@@ -229,12 +233,11 @@ U np3_select_slot(struct np3_box *box, U slot, U m11_box, U fn_m11_select_slot) 
             FN2(PROP_SET_FN)(PC_KEY, box->saved_pc - 1u);
             box->saved_pc = 0u;
         }
-        __asm__ volatile("dmb ish" ::: "memory");
         box->gen++;
+        __atomic_store_n(&box->busy, 0u, __ATOMIC_RELEASE);
         return 1u;
     }
     struct np3_entry *e = &box->entries[slot - 1u];
-    if (!(e->flags & 2u)) return 0u;
     /* Mutual exclusion: clear Photo LUT slot if active. */
     if (m11_box && fn_m11_select_slot) {
         FN2(fn_m11_select_slot)(m11_box, 0u);
@@ -249,8 +252,8 @@ U np3_select_slot(struct np3_box *box, U slot, U m11_box, U fn_m11_select_slot) 
     for (U i = 0; i < MIPU_EXT_BYTES; i++) box->active_buf[i] = e->params[i];
     box->slot = slot;
     box->active_valid = 1u;
-    __asm__ volatile("dmb ish" ::: "memory");
     box->gen++;
+    __atomic_store_n(&box->busy, 0u, __ATOMIC_RELEASE);
     return 1u;
 }
 

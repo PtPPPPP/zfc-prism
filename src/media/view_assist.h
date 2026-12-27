@@ -28,7 +28,6 @@
 #define HIST_DESC  0xc182a3ecu
 #define VIEW_SCR_FN 0x1044b652u
 #define VIEW_FB_FN  0x1021553eu
-#define VIEW_FLUSH_FN 0x1044ddf2u
 /* Both internal panels use device 0x143 (0x1027e4aa, 0x10280854). */
 #define VIEW_PANEL_PIPE 0x20144000u
 #define VIEW_DISP_CTX 0xc1823d9cu
@@ -272,7 +271,7 @@ static void view_clean(U start,U end) {
 
 /* One shade, edge or erase strip. Merge adjacent changed rows, including
  * full-width horizontal bands. A persistent, intact strip costs no DSB. */
-static int view_band(volatile U *row,U stride,U width,U height,U color,int erase) {
+static int view_band(volatile U *row,U stride,U width,U height,U color,int erase,U phase) {
     U start=0, end=0;
     for (U j=0;j<height;j++,row+=stride) {
         volatile U *p=row,*stop=row+width;
@@ -289,6 +288,13 @@ static int view_band(volatile U *row,U stride,U width,U height,U color,int erase
             lo=PTR(row)&~63u;
             hi=(PTR(stop-1)&~63u)+64u;
         } else {
+            /* On a stable surface check edges and a quarter of the shade rows
+             * in full. Sparse probes catch larger widget clears immediately. */
+            if (phase<4u && (j&3u)!=phase && color==VIEW_MASK_SHADE) {
+                U k=0;
+                while (k<width && (row[k]>>24)) k+=32u;
+                if (k>=width && (row[width/2u]>>24)) continue;
+            }
             /* Locate the first hole once, then track just the last store. */
             while (p<stop && (*p>>24)) p++;
             if (p==stop) continue;
@@ -313,27 +319,27 @@ static int view_band(volatile U *row,U stride,U width,U height,U color,int erase
 }
 
 struct view_mask_slot {
-    U addr, mask;
-    uint16_t x,y,w,h;
+    U addr;
+    uint16_t mask,phase,x,y,w,h;
 };
 _Static_assert(sizeof(struct view_mask_slot)*4u==64u,"view mask history");
 
-static int view_paint(volatile U *fb,U cw,const struct view_mask_slot *r,int erase) {
+static int view_paint(volatile U *fb,U cw,const struct view_mask_slot *r,int erase,U phase) {
     U w=r->w,h=r->h,vertical=r->mask==4u;
     U span=view_inner_span(r->mask,w,h),size=vertical?w:h;
     U pad=(size-span)/2u,far=pad+span-1u;
     fb+=r->y*cw+r->x;
     int dirty;
     if (vertical) {
-        dirty=view_band(fb,cw,pad,h,VIEW_MASK_SHADE,erase);
-        dirty|=view_band(fb+pad,cw,1,h,VIEW_MASK_LINE,erase);
-        dirty|=view_band(fb+far,cw,1,h,VIEW_MASK_LINE,erase);
-        dirty|=view_band(fb+far+1u,cw,w-far-1u,h,VIEW_MASK_SHADE,erase);
+        dirty=view_band(fb,cw,pad,h,VIEW_MASK_SHADE,erase,phase);
+        dirty|=view_band(fb+pad,cw,1,h,VIEW_MASK_LINE,erase,phase);
+        dirty|=view_band(fb+far,cw,1,h,VIEW_MASK_LINE,erase,phase);
+        dirty|=view_band(fb+far+1u,cw,w-far-1u,h,VIEW_MASK_SHADE,erase,phase);
     } else {
-        dirty=view_band(fb,cw,w,pad,VIEW_MASK_SHADE,erase);
-        dirty|=view_band(fb+pad*cw,cw,w,1,VIEW_MASK_LINE,erase);
-        dirty|=view_band(fb+far*cw,cw,w,1,VIEW_MASK_LINE,erase);
-        dirty|=view_band(fb+(far+1u)*cw,cw,w,h-far-1u,VIEW_MASK_SHADE,erase);
+        dirty=view_band(fb,cw,w,pad,VIEW_MASK_SHADE,erase,phase);
+        dirty|=view_band(fb+pad*cw,cw,w,1,VIEW_MASK_LINE,erase,phase);
+        dirty|=view_band(fb+far*cw,cw,w,1,VIEW_MASK_LINE,erase,phase);
+        dirty|=view_band(fb+(far+1u)*cw,cw,w,h-far-1u,VIEW_MASK_SHADE,erase,phase);
     }
     return dirty;
 }
@@ -344,7 +350,7 @@ static int view_live_photo(U ui,U mode,U output) {
     return (ui==0u || ui==0x12u || ui==0x15u) && !mode && (output&1u);
 }
 
-static int view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch, int live) {
+static int view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch, int live, int commit) {
     if (!v->scratch) return 0;
     struct view_mask_slot *slots=(struct view_mask_slot *)(uintptr_t)
         (((v->scratch+63u)&~63u)+8192u);
@@ -376,8 +382,10 @@ static int view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch, in
             top+(mask==4u?h:span)<=ch/2u+1u) mask=0;
     }
     if (BYTE(VIEW_SCR_ADDR)!=scr) return 0;
-    if (old->mask && (old->mask!=mask || old->x!=x || old->y!=y || old->w!=w || old->h!=h))
-        view_paint(fb,cw,old,1);
+    int same=old->mask==mask && old->x==x && old->y==y && old->w==w && old->h==h;
+    if (same && mask && !commit) return 1; /* The post-widget pass repairs holes. */
+    if (old->mask && !same) view_paint(fb,cw,old,1,4u);
+    old->phase=same ? (old->phase+1u)&3u : 0u;
     if (mask) {
         old->x=x; old->y=y; old->w=w; old->h=h;
     }
@@ -391,7 +399,7 @@ static int view_apply_mask(struct view *v, volatile U *fb, U scr, U cw, U ch, in
         v->evf_xy=x|(y<<16);
         v->evf_wh=w|(h<<16);
     }
-    return view_paint(fb,cw,old,0) ? 2 : 1;
+    return view_paint(fb,cw,old,0,same ? old->phase : 4u) ? 2 : 1;
 }
 
 static volatile U *view_get_canvas(struct view *v, U *scr_out, U *cw_out, U *ch_out) {
@@ -703,7 +711,7 @@ void view_mask_overlay(struct view *v) {
     U scr = 0u, cw = 0u, ch = 0u;
     volatile U *fb = view_get_canvas(v, &scr, &cw, &ch);
     if (!fb || scr!=scr_now) return;
-    int drawn=view_apply_mask(v,fb,scr,cw,ch,live);
+    int drawn=view_apply_mask(v,fb,scr,cw,ch,live,1);
     if (scr) {
         v->evf_fb=PTR(fb);
         v->evf_status=!live ? 2u : 3u+drawn;
@@ -720,10 +728,9 @@ U view_scope_render(struct view *v, U ctx) {
     U scr = 0u, cw = 0u, ch = 0u;
     volatile U *fb = view_get_canvas(v, &scr, &cw, &ch);
     if (!fb) return 0u;
-    U flush_id = scr == 1u ? 1u : 0u;
     if (v->mask || v->mask_state)
         view_apply_mask(v,fb,scr,cw,ch,view_live_photo(BYTE(0xc182cf20u),
-                        BYTE(0xc2016cc4u),RD(VIEW_PANEL_PIPE+0x1200u)));
+                        BYTE(0xc2016cc4u),RD(VIEW_PANEL_PIPE+0x1200u)),0);
     if (v->scope == 0u) {
         v->fail_stage = 0u;
         return 0u;
@@ -755,7 +762,10 @@ U view_scope_render(struct view *v, U ctx) {
     else if (v->scope == 3u) view_draw_parade(v, &pl, fb, cw, x0, y0, x1, y1);
     else if (v->scope == 4u) view_draw_false_color(&pl, fb, cw, x0, y0, x1, y1);
     view_border_box(fb, cw, x0, y0, x1, y1);
-    CALL1(VIEW_FLUSH_FN, flush_id);
+    for (U y=y0; y<y1; y++) {
+        volatile U *row=fb+y*cw;
+        view_clean(PTR(row+x0)&~63u,(PTR(row+x1-1u)&~63u)+64u);
+    }
     return 1u;
 }
 

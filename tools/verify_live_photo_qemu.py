@@ -110,6 +110,23 @@ def _boot(
         assert (status_rc, icon_rc) == ((1, 1) if exp_mode else (0, 0)), (name, status_rc, icon_rc)
 
         if combo:
+            # Verify FS_RAW create-without-truncation against the actual C 1.81
+            # file task on this disposable QEMU SD image, including FD zero.
+            def native(fn, *args):
+                return int(s.input(fn, list(args))["registers"]["r0"], 16)
+
+            path = base + info["offsets"]["probe_path"]
+            scratch = state + fields["cfg"]
+            fd = native(0x102C63D4, path, 0x101, 0x20)
+            assert fd < 0x80000000
+            assert native(0x102C647A, fd, path, 8, scratch) == 0 and read(scratch) == 8
+            assert native(0x102C63FE, fd) == 0
+            assert native(0x102C63D4, path, 0x101, 0x20) == 0x80000002
+            fd = native(0x102C63D4, path, 0, 0x20)
+            assert fd < 0x80000000
+            assert native(0x102C644A, fd, scratch, 8, scratch+32) == 0 and read(scratch+32) == 8
+            assert s.remote.memory(scratch, 8) == s.remote.memory(path, 8)
+            assert native(0x102C63FE, fd) == 0
             out_dir = OUT / "with-full"
             def snap(label: str) -> None:
                 frame = Path(s.frame(label))

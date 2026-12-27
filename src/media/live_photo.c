@@ -32,6 +32,12 @@ static u32 lp_file_open(const char *path, u32 flags) {
 }
 static u32 lp_file_close(u32 fd) { return LP_FW(LP_FN_FILE_CLOSE, u32, u32)(fd); }
 static int lp_ram(u32 p) { return p >= 0xc0000000u && p < 0xe0000000u && !(p & 3u); }
+/* Validate both ends before forming DMA addresses. No wrapping pools. */
+static int lp_range(u32 base, u32 size, u32 p, u32 bytes) {
+    return base && size <= ~base && bytes && bytes <= size &&
+           p >= base && p - base <= size - bytes;
+}
+_Static_assert(LP_STAGE + LP_STAGES * LP_STAGE_STRIDE <= LP_ID34_BYTES, "stage capacity");
 static int lp_id34_valid(u32 base) {
     return !(base & 255u) && base >= LP_POOL16_LO &&
            base <= LP_POOL16_HI - LP_ID34_BYTES;
@@ -95,7 +101,7 @@ void lp_frames(struct live *s, u32 kind, u32 list, int count) {
     if (count > 4) count = 4;
     for (int i = 0; i < count; i++) {
         u32 d = list + (u32)i * 0x68u, a = LP_WORD(d + 0x2cu);
-        if (!lo || a - lo >= LP_ID1D_BYTES) continue;
+        if (!lp_range(lo, LP_ID1D_BYTES, a, LP_ID1D_STRIDE)) continue;
         now[i] = a;
         is[i].size = ((u32)LP_SHORT(d + 0x24u) << 16) | LP_SHORT(d + 0x22u);
         is[i].pitch = LP_SHORT(d + 0x1au);
@@ -223,7 +229,9 @@ static u32 lp_profile(struct live *s, u32 out) {
         if (LP_LOAD(s->p3_done) != gen) {
             LP_STORE(s->gen, gen + 1u);
             LP_FENCE();
-            while (LP_LOAD(s->p3_running)) lp_sleep(10u);
+            // A callback that already started still owns the transition.
+            // The worker revisits it later, without issuing a second request.
+            if (LP_LOAD(s->p3_running)) return LP_P3_TIMEOUT;
         }
         if (LP_LOAD(s->p3_done) == gen) rc = s->p3_rc;
     }
@@ -232,14 +240,18 @@ static u32 lp_profile(struct live *s, u32 out) {
     return rc;
 }
 
-static void lp_settle(void) {
-    for (u32 quiet = 0; quiet < 30u && LP_PROFILE == 3u;) {
+static int lp_settle(void) {
+    // Do not block the worker indefinitely during a long exposure.
+    u32 quiet = 0u;
+    for (u32 i = 0; i < 150u && quiet < 30u && LP_PROFILE == 3u; i++) {
         lp_sleep(10u);
         quiet = (LP_PHASE == 9u) ? quiet + 1u : 0u;
     }
+    return quiet == 30u || LP_PROFILE != 3u;
 }
 
 static int lp_try_leave(struct live *s) {
+    if (LP_LOAD(s->p3_running)) return 0;
     u32 rc = lp_profile(s, 1u);
     if (rc != LP_P3_OK && rc != LP_P3_MOVIE) return 0;
     LP_STORE(s->owned, 0u);
@@ -249,13 +261,12 @@ static int lp_try_leave(struct live *s) {
 
 static void lp_leave_profile(struct live *s) {
     LP_STORE(s->step, LP_LEAVING);
-    lp_settle();
-    for (u32 i = 0; i < 10u; i++) {
+    for (u32 i = 0; i < 10u && lp_settle(); i++) {
         if (lp_try_leave(s)) return;
+        if (LP_LOAD(s->p3_running)) break;
         lp_sleep(300u);
-        lp_settle();
     }
-    s->retry_at = LP_NOW;
+    s->retry_at = s->deferred_at = LP_NOW;
     lp_trace(s, LP_T_FAULT, 2u, LP_PROFILE, LP_PHASE, 0u, 0u);
 }
 
@@ -279,6 +290,10 @@ static void lp_kick(struct live *s, u32 gap) {
 static int lp_feed(struct live *s, u32 from, u32 uv, u32 index, u32 when) {
     u32 to = s->id34 + LP_STAGE + s->stage * LP_STAGE_STRIDE, f[5];
     u32 y = s->frame.pitch * (s->frame.size >> 16);
+    /* Padding repeats the last staged frame, or ID1D slot zero. */
+    if ((from != s->last || !s->last) &&
+        !lp_range(s->id1d, LP_ID1D_BYTES, from, LP_ID1D_STRIDE)) return 0;
+    if (s->stage >= LP_STAGES || uv > LP_ID1D_STRIDE - y / 2u) return 0;
     if (lp_dma(to, from, y) || lp_dma(to + LP_STAGE_UV, from + uv, y / 2u)) {
         s->copy_errors++;
         return 0;
@@ -308,7 +323,7 @@ static int lp_next(struct live *s, u32 *addr, u32 *index, u32 *when) {
     *when = s->pub[s->rd & 15u];
     struct lp_shape *q = &s->shape[s->rd & 15u];
     s->rd++;
-    return *addr - s->id1d < LP_ID1D_BYTES &&
+    return lp_range(s->id1d, LP_ID1D_BYTES, *addr, LP_ID1D_STRIDE) &&
            q->size == s->frame.size && q->pitch == s->frame.pitch && q->uv == s->frame.uv;
 }
 
@@ -351,29 +366,47 @@ static void lp_fault(struct live *s, u32 what) {
     lp_trace(s, LP_T_FAULT, what, LP_BYTE(LP_ENC), s->fed, s->returned, s->error);
 }
 
-// Guard: never close the encoder below state 6 until stop is confirmed (0x420b0001).
-static void lp_encoder_close(struct live *s, u32 old0, u32 old1) {
-    u32 t = LP_NOW, tries = 0u;
-    lp_trace(s, LP_T_EVENT, 0u, s->au_count, s->fed, LP_LOAD(s->returned), LP_BYTE(LP_ENC));
-    LP_STORE(s->stopping, 1u);
-    LP_FW(LP_FN_ENC_STOP, void, void)();
-    while (!LP_LOAD(s->stopped) && LP_BYTE(LP_ENC) < 6u) {
+// Never close below state 6 without a stop event. On a stalled codec
+// retain both callbacks and the profile lease until a later worker tick.
+static int lp_close_poll(struct live *s) {
+    if (s->closing == 1u) {
         lp_drain(s);
-        if (LP_NOW - t > 5000u) lp_fault(s, 1u);
-        if (!s->hold) { lp_kick(s, 35u); lp_sleep(5u); }
-        else { if (tries++ < 200u) lp_kick(s, 35u); lp_sleep(50u); }
+        if (!LP_LOAD(s->stopped) && LP_BYTE(LP_ENC) < 6u) return 0;
+        LP_FW(LP_FN_EVENT_SET, void, u32, u32)(LP_WORD(LP_ENC + 4u), 4u);
+        s->closing = 2u;
     }
-    lp_drain(s);
-    lp_trace(s, LP_T_STOP, s->fed, s->real, s->au_count, (s->copy_errors << 16) | s->batches, LP_NOW - t);
-    t = LP_NOW;
-    LP_FW(LP_FN_EVENT_SET, void, u32, u32)(LP_WORD(LP_ENC + 4u), 4u);
-    while (!LP_FW(LP_FN_EVENT_WAIT, u32, u32, u32, u32 *, u32)(LP_ENC_ACK, 4u, 0u, 100u))
-        if (LP_NOW - t > 3000u) lp_fault(s, 3u);
+    if (!LP_FW(LP_FN_EVENT_WAIT, u32, u32, u32, u32 *, u32)(LP_ENC_ACK, 4u, 0u, 100u))
+        return 0;
     LP_FW(LP_FN_EVENT_CLEAR, void, u32, u32)(LP_ENC_ACK, 4u);
-    LP_FW(LP_FN_ENC_CB, void, u32, u32)(old0, old1);
+    LP_FW(LP_FN_ENC_CB, void, u32, u32)(s->old_cb0, s->old_cb1);
     LP_FW(LP_FN_CLK_OFF, void, void)();
+    s->closing = 0u;
     LP_STORE(s->stopping, 0u);
     LP_STORE(s->hold, 0u);
+    return 1;
+}
+
+static int lp_encoder_close(struct live *s, u32 old0, u32 old1) {
+    u32 t = LP_NOW;
+    lp_trace(s, LP_T_EVENT, 0u, s->au_count, s->fed, LP_LOAD(s->returned), LP_BYTE(LP_ENC));
+    s->old_cb0 = old0;
+    s->old_cb1 = old1;
+    s->closing = 1u;
+    LP_STORE(s->stopping, 1u);
+    LP_FW(LP_FN_ENC_STOP, void, void)();
+    while (!lp_close_poll(s)) {
+        u32 elapsed = LP_NOW - t;
+        if (elapsed > (s->closing == 1u ? 5000u : 3000u))
+            lp_fault(s, s->closing == 1u ? 1u : 3u);
+        if (elapsed >= 15000u) {
+            s->retry_at = s->deferred_at = LP_NOW;
+            return 0;
+        }
+        if (s->closing == 1u) lp_kick(s, 35u);
+        lp_sleep(s->hold ? 50u : 5u);
+    }
+    lp_trace(s, LP_T_STOP, s->fed, s->real, s->au_count, (s->copy_errors << 16) | s->batches, LP_NOW - t);
+    return 1;
 }
 
 static u32 lp_pick_rate(void) {
@@ -389,7 +422,7 @@ static u32 lp_pick_rate(void) {
 
 static int lp_gather(struct live *s) {
     u32 end = s->au_count < s->real ? s->au_count : s->real, from = 0u;
-    if (s->head.bytes < LP_HEAD || (s->head.addr & 63u) || s->head.addr - s->id2e >= LP_ID2E_BYTES)
+    if (s->head.bytes < LP_HEAD || (s->head.addr & 63u) || !lp_range(s->id2e, LP_ID2E_BYTES, s->head.addr, LP_HEAD))
         return 0;
     if (end > LP_CLIP_FRAMES) from = lp_div(end - LP_CLIP_FRAMES, LP_GOP) * LP_GOP;
     for (; from + LP_MIN_FRAMES <= end; from += LP_GOP) {
@@ -398,12 +431,12 @@ static int lp_gather(struct live *s) {
         u32 lo = a->addr & ~63u, at = lo;
         for (u32 i = from; i < end; i++) {
             struct lp_part *p = &s->au[i & (LP_AUS - 1u)];
-            if (!p->bytes || p->addr < at || p->addr - s->id2e >= LP_ID2E_BYTES || p->bytes > LP_ID2E_BYTES)
+            if (p->addr < at || !lp_range(s->id2e, LP_ID2E_BYTES, p->addr, p->bytes))
                 return 0;
             at = p->addr + p->bytes;
         }
         u32 span = (z->addr + z->bytes - lo + 63u) & ~63u;
-        if (span > (24u << 20)) return 0;
+        if (span > (24u << 20) || !lp_range(s->id2e, LP_ID2E_BYTES, lo, span)) return 0;
         u32 raw = lp_heap(span + LP_HEAD + 128u);
         if (!raw) continue;
         s->clip_raw = raw;
@@ -462,12 +495,15 @@ static u8 *lp_view(struct lp_in *f, u32 off, u32 want, u32 *have) {
         u32 at = off & ~0x7fffu, got = 0u;
         f->at = at;
         f->n = 0u;
-        LP_FW(LP_FN_FILE_SEEK, u32, u32, u32, u32, u32 *)(f->fd, at, 0u, &got);
+        if (LP_FW(LP_FN_FILE_SEEK, u32, u32, u32, u32, u32 *)(f->fd, at, 0u, &got)) {
+            *have = 0u;
+            return f->b;
+        }
         got = 0u;
         lp_invalidate(f->b, LP_IO);
-        LP_FW(LP_FN_FILE_READ, u32, u32, void *, u32, u32 *)(f->fd, f->b, LP_IO, &got);
+        u32 err = LP_FW(LP_FN_FILE_READ, u32, u32, void *, u32, u32 *)(f->fd, f->b, LP_IO, &got);
         lp_invalidate(f->b, LP_IO);
-        f->n = got <= LP_IO ? got : 0u;
+        f->n = !err && got <= LP_IO ? got : 0u;
     }
     *have = (off < f->at + f->n) ? (f->at + f->n - off) : 0u;
     return f->b + (off - f->at);
@@ -738,17 +774,20 @@ u32 lp_merge(struct live *s, u32 id) {
     for (u32 i = 0; i <= at + 12u; i++) name[i] = path[i];
     name[at] = 'L'; name[at + 1u] = 'V'; name[at + 2u] = 'P'; name[at + 3u] = '_';
     for (u32 i = 0;; i++) {
-        u32 old = lp_file_open(name, 0u);
-        if ((int)old < 0) break;
-        lp_file_close(old);
-        if (i == 20u) { lp_file_close(fd); lp_release(raw); return LP_R_WRITE; }
+        // C 1.81 FS_RAW: create without truncate. Only retry a name collision.
+        o.fd = lp_file_open(name, 0x101u);
+        if ((int)o.fd >= 0) break;
+        if (o.fd != 0x80000002u || i == 20u) {
+            lp_file_close(fd);
+            lp_release(raw);
+            return LP_R_WRITE;
+        }
         for (u32 d = at + 7u; d >= at + 4u; d--) {
             if (name[d] != '9') { name[d]++; break; }
             name[d] = '0';
         }
     }
-    o.fd = lp_file_open(name, 0x301u);
-    if ((int)o.fd >= 0) {
+    {
         lp_be(h, 0xffd8u, 2u);
         lp_put(&o, h, 2u);
         lp_put(&o, text, lp_xmp(s, text, mp4));
@@ -843,25 +882,36 @@ static u32 lp_probe(struct live *s) {
     while (LP_NOW - t0 < 1500u && (lp_keys() & (LP_HALF | LP_FULL)) == LP_HALF && LP_PHASE == 9u)
         lp_sleep(5u);
     lp_measure(s, t0);
-    lp_layout(s);
-    if (s->wr - s->first >= 3u && LP_PHASE == 9u && (raw = lp_heap(LP_ID1D_STRIDE + 128u))) {
-        at = (raw + 63u) & ~63u;
-        lp_invalidate((void *)(uintptr_t)at, LP_ID1D_STRIDE);
-        if (lp_dma(at, s->ring[(s->wr - 1u) & 15u], LP_ID1D_STRIDE)) at = 0u;
-        lp_invalidate((void *)(uintptr_t)((raw + 63u) & ~63u), LP_ID1D_STRIDE);
+    u32 rc = LP_R_NO_FRAMES;
+    if (lp_layout(s) && s->wr - s->first >= 3u && LP_PHASE == 9u) {
+        u32 from = s->ring[(LP_LOAD(s->wr) - 1u) & 15u];
+        if (lp_range(s->id1d, LP_ID1D_BYTES, from, LP_ID1D_STRIDE)) {
+            raw = lp_heap(LP_ID1D_STRIDE + 128u);
+            rc = raw ? LP_R_WRITE : LP_R_LOW_MEMORY;
+            if (raw) {
+                u32 dst = (raw + 63u) & ~63u;
+                lp_invalidate((void *)(uintptr_t)dst, LP_ID1D_STRIDE);
+                if (!lp_dma(dst, from, LP_ID1D_STRIDE)) at = dst;
+                else s->copy_errors++;
+                lp_invalidate((void *)(uintptr_t)dst, LP_ID1D_STRIDE);
+            }
+        }
     }
     LP_STORE(s->armed, 0u);
     lp_leave_profile(s);
     if (at) {
-        u32 fd = lp_file_open((const char *)(uintptr_t)s->probe_path, 0x301u), done = 0u;
+        const char *path = (const char *)(uintptr_t)s->probe_path;
+        u32 fd = lp_file_open(path, 0x301u), done = 0u;
         if ((int)fd >= 0) {
-            LP_FW(LP_FN_FILE_WRITE, u32, u32, void *, u32, u32 *)(fd, (void *)(uintptr_t)at, LP_ID1D_STRIDE, &done);
-            lp_file_close(fd);
+            u32 err = LP_FW(LP_FN_FILE_WRITE, u32, u32, void *, u32, u32 *)(fd, (void *)(uintptr_t)at, LP_ID1D_STRIDE, &done);
+            u32 closed = lp_file_close(fd);
+            if (!err && !closed && done == LP_ID1D_STRIDE) rc = LP_R_PROBE_OK;
+            else LP_FW(LP_FN_FILE_DELETE, u32, const char *)(path);
         }
-        lp_trace(s, LP_T_FILE, 0u, done, LP_ID1D_STRIDE, 0u, 0u);
+        lp_trace(s, LP_T_FILE, 0u, done, LP_ID1D_STRIDE, rc, 0u);
     }
     lp_release(raw);
-    return (s->wr - s->first >= 3u) ? LP_R_PROBE_OK : LP_R_NO_FRAMES;
+    return rc;
 }
 
 static u32 lp_record(struct live *s) {
@@ -920,7 +970,7 @@ static u32 lp_record(struct live *s) {
         lp_kick(s, 20u);
     }
     LP_STORE(s->armed, 0u);
-    lp_encoder_close(s, old0, old1);
+    if (!lp_encoder_close(s, old0, old1)) return LP_R_ENCODER;
     if (!rc && LP_LOAD(s->error)) rc = LP_R_ENCODER;
     int clip = shot && !rc && s->real >= LP_MIN_FRAMES && lp_gather(s);
     if (shot && !rc && !clip) rc = (s->real >= LP_MIN_FRAMES) ? LP_R_CLIP : LP_R_TOO_SHORT;
@@ -950,7 +1000,7 @@ static u32 lp_session(struct live *s, u32 mode) {
     u32 rc = lp_profile(s, 0u);
     if (rc != LP_P3_OK) {
         LP_STORE(s->armed, 0u);
-        if (LP_PROFILE == 3u && rc != LP_P3_REFUSED) {
+        if ((LP_LOAD(s->p3_running) || LP_PROFILE == 3u) && rc != LP_P3_REFUSED) {
             LP_STORE(s->owned, 1u);
             lp_leave_profile(s);
         }
@@ -962,7 +1012,9 @@ static u32 lp_session(struct live *s, u32 mode) {
     s->id34 = LP_POOL_BASE(0x34u);
     lp_trace(s, LP_T_POOLS, s->id1d, s->id2e, s->id34, LP_POOL_BASE(0x33u), LP_POOL_BASE(0x31u));
     // Verify dynamic ID34 lies inside Pool 16 and both bases are 256-byte aligned.
-    if ((s->id2e & 255u) || !lp_id34_valid(s->id34)) {
+    if ((s->id2e & 255u) || !lp_id34_valid(s->id34) ||
+        !lp_range(s->id1d, LP_ID1D_BYTES, s->id1d, LP_ID1D_BYTES) ||
+        !lp_range(s->id2e, LP_ID2E_BYTES, s->id2e, LP_ID2E_BYTES)) {
         LP_STORE(s->armed, 0u);
         lp_leave_profile(s);
         return LP_R_ENTER;
@@ -973,7 +1025,22 @@ static u32 lp_session(struct live *s, u32 mode) {
 void lp_tick(struct live *s) {
     u32 mode = LP_LOAD(s->mode);
     if (LP_LOAD(s->owned)) {
-        if (s->retries < 30u && LP_NOW - s->retry_at > 2000u && LP_PHASE == 9u) {
+        if (s->closing) {
+            if (LP_NOW - s->retry_at >= 250u) {
+                s->retry_at = LP_NOW;
+                if (lp_close_poll(s)) {
+                    lp_leave_profile(s);
+                    LP_STORE(s->step, LP_IDLE);
+                }
+            }
+            return;
+        }
+        if (LP_LOAD(s->p3_running)) return;
+        if (LP_PHASE != 9u) {
+            s->retry_at = LP_NOW;
+            return;
+        }
+        if (s->retries < 30u && LP_NOW - s->retry_at > 2000u) {
             s->retries++;
             lp_try_leave(s);
             s->retry_at = LP_NOW;
@@ -1011,6 +1078,8 @@ static u32 lp_select_internal(struct live *s, u32 mode, int save) {
     if (mode > LP_LIVE) return 0u;
     if (mode && lp_pre_active(s)) return 0u;
     u32 old_mode = LP_LOAD(s->mode);
+    // M17 keys off mode, so do not advertise OFF while a deferred exit owns P3.
+    if (mode != old_mode && LP_LOAD(s->owned)) return 0u;
     if (mode && !LP_LOAD(s->installed)) {
         LP_STORE(s->installed, 1u);
         s->magic = LP_MAGIC;
@@ -1072,9 +1141,10 @@ void lp_init(struct live *s, u32 cfg_path, u32 pre_mode_ptr) {
 
 // 0 off, 1 armed, 2 busy, 3 restart camera, 4.. last result.
 u32 lp_status(struct live *s) {
-    if (LP_LOAD(s->hold) || LP_LOAD(s->installed) == 3u || (LP_LOAD(s->owned) && s->retries >= 30u))
+    if (LP_LOAD(s->hold) || LP_LOAD(s->installed) == 3u || (LP_LOAD(s->owned) && !LP_LOAD(s->step) &&
+        (s->retries >= 30u || LP_NOW - s->deferred_at > 90000u)))
         return 3u;
-    if (LP_LOAD(s->step)) return 2u;
+    if (LP_LOAD(s->step) || LP_LOAD(s->owned)) return 2u;
     if (LP_LOAD(s->result)) return 3u + LP_LOAD(s->result);
     return LP_LOAD(s->mode) ? 1u : 0u;
 }

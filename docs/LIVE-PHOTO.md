@@ -7,6 +7,13 @@ Derived from `WonderLantern/wonder-lantern-z30` (`research/live_photo/live_photo
 
 ---
 
+## 2026-12-27 · DMA、文件和 Profile 3 故障恢复
+
+- ID1D 仅接收完整帧槽，ID2E 检查头部、各编码单元和对齐后的整个拷贝区间，异常范围拒绝 DMA。仅测试模式检查帧布局、分配、DMA、打开、写入长度和关闭结果，写入或关闭失败会尝试删除不完整的探测文件。
+- 通过 C 1.81 FS_RAW 的 `0x101` 直接创建 LVP 文件，仅收到 `0x80000002` 时递增编号，最多换 20 个名字。QEMU 临时 FAT32 盘实测同名创建被拒且原内容保留。模拟读打开失败、写满、关闭错误等情况。实机 exFAT 待测。
+- Profile 3 最多连续等待 1.5 秒以取得 300 ms 空闲窗口，超时交回后台。曝光期间禁止释放。编码器停机等待 15 秒后保留回调和内存，后台继续等待确认，超时的片段放弃合成。退出尚未完成时禁止切换模式，避免 M17 同时启动。长期未恢复时提示重启。
+- Unicorn 使用合成图像和编码事件，并加载最终全合包的重定位字节执行拍摄和重名保存。QEMU 另行验证原厂创建行为、冷启动、菜单与持久化。真机录制和归还时序仍待验证。
+
 ## 1. Profile 3 Dynamic `ID34` Discovery (C 1.81)
 
 In the static Profile 3 pool table `0x116872B4` (80 entries, base `[desc+0x10]`, size `[desc+0x04]`):
