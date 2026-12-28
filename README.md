@@ -6,6 +6,7 @@
   <a href="#功能一览">功能一览</a> ·
   <a href="docs/MENU-ROADMAP.md">机身菜单与功能规划</a> ·
   <a href="docs/ROADMAP.md">M15–M18 开发路线</a> ·
+  <a href="docs/OFFLINE-CHECK.md">取景与实况离线排查</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="integrations/zfc-qemu/README.md">QEMU 指南</a> ·
   <a href="docs/troubleshooting/README.md">卡点与解决方案</a> ·
