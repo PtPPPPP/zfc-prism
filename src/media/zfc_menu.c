@@ -195,6 +195,9 @@ struct zfc_menu_box {
     _Alignas(16) char text_buf[64];
     uint8_t lbl_wide_mask;
     uint8_t val_wide_mask;
+#ifdef LIVE_PHOTO
+    uint8_t lp_unsaved;  /* uses padding before sound_page */
+#endif
 #ifdef M14
     _Alignas(16) U sound_page[11];
     U sound_meta[2];
@@ -376,6 +379,34 @@ static void skin_row(struct zfc_menu_box *m,U i,int zh) {
 #define LP_LOG_PATH(m)  str_ptr(m, 318u)
 #define LP_MODE_OFF     132u
 #define LP_ROW_ID       0x245au
+#define LP_PRE_ACTIVE   319u
+#define LP_LIVE_ACTIVE  321u
+#define LP_BUSY         323u
+#define LP_PROBE_OK     325u
+#define LP_ERROR_FIRST  327u
+
+static void lp_value(struct zfc_menu_box *m, U row, U pair, int zh) {
+    if (zh && pair >= LP_PRE_ACTIVE && !str_ptr(m, pair + 1u)) {
+        m->val_wide_mask &= (uint8_t)~(1u << row);
+        zh = 0;
+    }
+    put_pair(m, m->value_slots[row], pair, zh);
+}
+
+static U lp_summary(struct zfc_menu_box *m) {
+    U state = LP_STATE(m), mode = RD(state + LP_MODE_OFF);
+    U status = ((U(*)(U))(uintptr_t)LP_STATUS_FN(m))(state);
+    if (status == 3u) return 315u;
+    if (status == 2u) return LP_BUSY;
+#ifdef M17
+    if (!mode && RD(str_ptr(m, 256))) return LP_PRE_ACTIVE;
+#endif
+    if (m->lp_unsaved) return S_UNSAVED;
+    if (mode == 1u && status == 5u) return LP_PROBE_OK;
+    if (mode && status >= 6u && status <= 14u)
+        return LP_ERROR_FIRST + 2u * (status - 6u);
+    return 309u + 2u * (mode <= 2u ? mode : 0u);
+}
 #endif
 
 static void sync_page_metas(struct zfc_menu_box *m, int zh) {
@@ -642,6 +673,10 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
 #define PRE_ID ROOT_ID_BASE
 #endif
         put_pair(m,m->label_slots[PRE_ROW],258,zh);
+#ifdef LIVE_PHOTO
+        if (RD(LP_STATE(m) + LP_MODE_OFF)) lp_value(m, PRE_ROW, LP_LIVE_ACTIVE, zh);
+        else
+#endif
         put_pair(m,m->value_slots[PRE_ROW],260+2*RD(str_ptr(m,256)),zh);
 #ifndef CAPTURE_OPTIONS
         return;
@@ -680,9 +715,7 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         }
 #ifdef LIVE_PHOTO
         put_pair(m, m->label_slots[7], 307u, zh);
-        U lp_st = ((U(*)(U))(uintptr_t)LP_STATUS_FN(m))(LP_STATE(m));
-        U lp_m = RD(LP_STATE(m) + LP_MODE_OFF);
-        put_pair(m, m->value_slots[7], lp_st == 3u ? 315u : (309u + 2u * (lp_m <= 2u ? lp_m : 0u)), zh);
+        lp_value(m, 7u, lp_summary(m), zh);
 #endif
 #endif
     } else if(page_idx==FX_PAGE) {
@@ -743,13 +776,13 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         put_pair(m,m->value_slots[5],assigned ? S_ON : S_OFF,zh);
 #endif
         put_pair(m, m->label_slots[4], S_EXPORT, zh);
-        if (m->export_done) put_pair(m, m->value_slots[4], S_DONE, zh);
+        if (m->export_done) put_pair(m, m->value_slots[4], m->export_done == 1u ? S_DONE : S_UNSAVED, zh);
         else put_ascii_auto(m->value_slots[4], (const char *)(uintptr_t)str_ptr(m, S_DASH), zh);
 #else
         put_pair(m, m->label_slots[1], S_LV, zh);
         put_pair(m, m->value_slots[1], lv_en ? S_ON : S_OFF, zh);
         put_pair(m, m->label_slots[2], S_EXPORT, zh);
-        if (m->export_done) put_pair(m, m->value_slots[2], S_DONE, zh);
+        if (m->export_done) put_pair(m, m->value_slots[2], m->export_done == 1u ? S_DONE : S_UNSAVED, zh);
         else put_ascii_auto(m->value_slots[2], (const char *)(uintptr_t)str_ptr(m, S_DASH), zh);
 #endif
     } else if (page_idx == PRESET_PAGE) {
@@ -805,7 +838,7 @@ void zfc_menu_fill_page(struct zfc_menu_box *m, U page_idx, U top_row) {
         fmt_hex8(m->text_buf, m->last_er ? m->last_er : RD(m->m11_box + M11_OFF_LAST_ER));
         put_ascii_auto(m->value_slots[3], m->text_buf, zh);
         put_pair(m, m->label_slots[4], S_EXPORT, zh);
-        if (m->export_done) put_pair(m, m->value_slots[4], S_DONE, zh);
+        if (m->export_done) put_pair(m, m->value_slots[4], m->export_done == 1u ? S_DONE : S_UNSAVED, zh);
         else if (BYTE(0xc180ffe4u)) put_pair(m, m->value_slots[4], S_SAVED, zh);
         else put_pair(m, m->value_slots[4], S_UNSAVED, zh);
     }
@@ -903,6 +936,9 @@ void zfc_menu_init(struct zfc_menu_box *m) {
 #endif
 #endif
     m->export_done = 0u;
+#ifdef LIVE_PHOTO
+    m->lp_unsaved = 0u;
+#endif
     m->last_er = RD(m->m11_box + M11_OFF_LAST_ER);
     m->ready = 1u;
     sync_page_metas(m, is_zh());
@@ -1095,6 +1131,23 @@ static void return_to_parent(struct zfc_menu_box *m, U *page) {
     }
 }
 
+/* Both entry and explicit retry must refresh the same diagnostic files.
+ * Attempt all writers even when one fails so the other logs remain useful. */
+static void export_status(struct zfc_menu_box *m) {
+    U ok = 1u;
+#ifdef M14
+    ok &= sound_export(&m->snd);
+#ifdef M15
+    ok &= view_export(&m->view);
+#endif
+#endif
+#ifdef LIVE_PHOTO
+    ok &= ((U(*)(U, U))(uintptr_t)LP_EXPORT_FN(m))(LP_STATE(m), LP_LOG_PATH(m));
+#endif
+    m->last_er = CALL1(m->fn_export_logs, m->m11_box);
+    m->export_done = ok && !(m->last_er & 0x400u) ? 1u : 2u;
+}
+
 void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     (void)ev;
     if (!m || !m->ready) return;
@@ -1104,7 +1157,6 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     typedef U (*sel_fn)(U, U);
 #endif
     typedef U (*tgl_fn)(U);
-    typedef U (*exp_fn)(U);
 #ifdef BATCH3
     U (*action)(U,U)=(U(*)(U,U))str_ptr(m,273);
     if (page_idx==ROOT_PAGE && row==AF_ROW) {
@@ -1143,17 +1195,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 #endif
 #endif
         if (row == 0u) {
-#ifdef M14
-            sound_export(&m->snd);
-#ifdef M15
-            view_export(&m->view);
-#endif
-#endif
-#ifdef LIVE_PHOTO
-            ((U(*)(U, U))(uintptr_t)LP_EXPORT_FN(m))(LP_STATE(m), LP_LOG_PATH(m));
-#endif
-            m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
-            m->export_done = 1u;
+            export_status(m);
             m->status_page[1] = PTR(m->root_page);
             reset_page_top(m->status_page);
             open_ext_page(m, STATUS_PAGE, m->status_page, STATUS_ID_BASE);
@@ -1176,6 +1218,9 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             open_ext_page(m,FX_PAGE,m->fx_page,FX_ID_BASE);
 #ifdef CAPTURE_OPTIONS
         } else if(row==5) {
+#ifdef LIVE_PHOTO
+            m->lp_unsaved = 0u;
+#endif
             reset_page_top(m->cap_page);
             open_ext_page(m,CAP_PAGE,m->cap_page,CAP_FIRST);
 #endif
@@ -1197,7 +1242,13 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
     } else if (page_idx == CAP_PAGE && row == 7u) {
         U cur = RD(LP_STATE(m) + LP_MODE_OFF);
         U next = (cur >= 2u) ? 0u : (cur + 1u);
-        ((U(*)(U, U))(uintptr_t)LP_SELECT_FN(m))(LP_STATE(m), next);
+        U status = ((U(*)(U))(uintptr_t)LP_STATUS_FN(m))(LP_STATE(m));
+        m->lp_unsaved = 0u;
+        if (status != 2u && status != 3u
+#ifdef M17
+            && (!next || !RD(str_ptr(m, 256)))
+#endif
+        ) m->lp_unsaved = !((U(*)(U, U))(uintptr_t)LP_SELECT_FN(m))(LP_STATE(m), next);
         open_ext_page(m, CAP_PAGE, m->cap_page, LP_ROW_ID);
 #endif
 #endif
@@ -1209,24 +1260,14 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
 #else
         if (fxa) {
 #endif
-#ifdef FN_RECIPE
+            /* All menu profiles are freestanding. Use bounded cycling so
+             * changing the inlining budget never pulls in __aeabi_uidivmod. */
             if (row == 0u) fxa->soft_style = fxa->soft_style >= 2 ? 0 : fxa->soft_style+1;
             else if (row == 1u) fxa->soft_level = fxa->soft_level >= 2 ? 0 : fxa->soft_level+1;
             else if (row == 2u) fxa->grain_style = fxa->grain_style >= 2 ? 0 : fxa->grain_style+1;
             else if (row == 3u) fxa->grain_strength = fxa->grain_strength >= 6 ? 1 : fxa->grain_strength+1;
-#else
-            if (row == 0u) fxa->soft_style = (fxa->soft_style + 1u) % 3u;
-            else if (row == 1u) fxa->soft_level = (fxa->soft_level + 1u) % 3u;
-            else if (row == 2u) fxa->grain_style = (fxa->grain_style + 1u) % 3u;
-            else if (row == 3u) fxa->grain_strength = (fxa->grain_strength % 6u) + 1u;
-#endif
             else if (row == 4u) fxa->grain_nef = fxa->grain_nef ? 0u : 1u;
-#ifdef CAPTURE_OPTIONS
-            /* Keep GCC from lowering the enlarged function to __aeabi_uidivmod. */
             else if (row == 5u) fxa->stamp_mode = fxa->stamp_mode >= 5u ? 0u : fxa->stamp_mode + 1u;
-#else
-            else if (row == 5u) fxa->stamp_mode = (fxa->stamp_mode + 1u) % 6u;
-#endif
             else if (row == 6u) fxa->stamp_style = (fxa->stamp_style + 1u) & 7u;
             fx_cfg_save(fxa);
 #ifdef FN_RECIPE
@@ -1287,8 +1328,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             reset_page_top(m->np3_page);
             open_ext_page(m, NP3_PAGE, m->np3_page, focus_id);
         } else if (row == 4u) {
-            m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
-            m->export_done = 1u;
+            export_status(m);
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 2u);
 #ifdef FN_RECIPE
         } else if(row==5u) {
@@ -1314,8 +1354,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
             m->last_er = RD(m->m11_box + M11_OFF_LAST_ER);
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 1u);
         } else if (row == 2u) {
-            m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
-            m->export_done = 1u;
+            export_status(m);
             open_ext_page(m, PHOTO_LUT_PAGE, m->lut_page, LUT_ID_BASE + 2u);
         }
 #endif
@@ -1339,11 +1378,7 @@ void zfc_menu_action(struct zfc_menu_box *m, U page_obj, U ev) {
         return_to_parent(m, m->picker_page);
     } else if (page_idx == STATUS_PAGE) {
         if (row == 4u) {
-#ifdef LIVE_PHOTO
-            ((U(*)(U, U))(uintptr_t)LP_EXPORT_FN(m))(LP_STATE(m), LP_LOG_PATH(m));
-#endif
-            m->last_er = ((exp_fn)(uintptr_t)(m->fn_export_logs | 1u))(m->m11_box);
-            m->export_done = 1u;
+            export_status(m);
             open_ext_page(m, STATUS_PAGE, m->status_page, STATUS_ID_BASE + 4u);
         } else {
             return_to_parent(m, m->status_page);

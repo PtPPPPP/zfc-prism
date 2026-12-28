@@ -583,7 +583,7 @@ static int lp_nal_next(const u8 *b, u32 n, u32 *next_at, struct lp_nal *unit) {
 }
 
 static int lp_parse(struct live *s, struct lp_movie *m) {
-    u32 used = 0u, at = 0u;
+    u32 used = 0u, at = 0u, skipped = 0u;
     struct lp_nal unit;
     while (lp_nal_next((const u8 *)(uintptr_t)s->clip_head, LP_HEAD, &at, &unit) && at < LP_HEAD) {
         u32 type = unit.len ? (*(const u8 *)(uintptr_t)unit.at & 31u) : 0u;
@@ -593,7 +593,7 @@ static int lp_parse(struct live *s, struct lp_movie *m) {
     for (u32 i = 0; i < s->clip_count; i++) {
         struct lp_part *p = &s->au[(s->clip_first + i) & (LP_AUS - 1u)];
         const u8 *b = (const u8 *)(uintptr_t)(s->clip + p->addr - s->clip_lo);
-        struct lp_sample *q = &m->sample[i];
+        struct lp_sample *q = &m->sample[i - skipped];
         q->first = used; q->count = 0u; q->bytes = 0u; q->idr = 0u;
         at = 0u;
         while (lp_nal_next(b, p->bytes, &at, &unit)) {
@@ -605,11 +605,30 @@ static int lp_parse(struct live *s, struct lp_movie *m) {
             q->bytes += 4u + unit.len;
             q->idr |= (type == 5u);
         }
-        if (!q->count || (!i && !q->idr)) return 0;
+        if (!q->count) return 0;
+        if (i == skipped && !q->idr) {
+            /* LP_GOP estimates the copy window. Encoder IDRs need not be on
+             * that exact cadence. Keep only a complete, decodable suffix of
+             * the already validated clip, never a leading predicted frame. */
+            if (s->clip_count - i <= LP_MIN_FRAMES) {
+                lp_trace(s, LP_T_NO_IDR, s->clip_first, s->clip_count, i + 1u, LP_MIN_FRAMES, 0u);
+                return 0;
+            }
+            used = 0u;
+            skipped++;
+            continue;
+        }
         m->payload += q->bytes;
     }
+    if (m->sps.len < 8u || m->sps.len > 64u || !m->pps.len || m->pps.len > 32u) return 0;
+    if (skipped) {
+        /* Use the same source indices for stts, the still timestamp and mdat. */
+        s->clip_first += skipped;
+        s->clip_count -= skipped;
+        lp_trace(s, LP_T_CLIP, s->clip_first, s->clip_count, s->clip_head - s->clip, s->rate, skipped);
+    }
     m->count = s->clip_count;
-    return m->sps.len >= 8u && m->sps.len <= 64u && m->pps.len && m->pps.len <= 32u;
+    return 1;
 }
 
 #define LP_TAG(a, b, c, d) (((u32)(a) << 24) | ((u32)(b) << 16) | ((u32)(c) << 8) | (u32)(d))
@@ -1051,7 +1070,16 @@ void lp_tick(struct live *s) {
     u32 k = lp_keys();
     if (!(k & LP_HALF)) { s->held = 0u; s->latched = 0u; return; }
     if (s->latched) return;
-    if (k & LP_FULL) { s->latched = 1u; return; }
+    if (k & LP_FULL) {
+        s->latched = 1u;
+        /* An immediate full press remains a stock shot. Do not leave the
+         * previous shot's "saved" result on screen or in the diagnostic log. */
+        if (mode == LP_LIVE) {
+            LP_STORE(s->result, LP_R_TOO_SHORT);
+            lp_trace(s, LP_T_RESULT, LP_R_TOO_SHORT, 0u, 0u, 0u, s->saved);
+        }
+        return;
+    }
     if (!s->held) { s->held = 1u; s->held_since = LP_NOW; return; }
     if (LP_NOW - s->held_since < 300u) return;
     s->latched = 1u;
@@ -1171,10 +1199,8 @@ u32 lp_export(struct live *s, u32 log_path) {
     u32 *w = (u32 *)(uintptr_t)((raw + 63u) & ~63u);
     lp_zero(w, LP_LOG_BYTES);
 
-    u32 total = LP_LOAD(s->trace_head[1]);
-    if (total > LP_TRACE_ENTRIES) total = LP_TRACE_ENTRIES;
-    u32 count = total > LP_LOG_TRACE_MAX ? LP_LOG_TRACE_MAX : total;
     u32 head_seq = LP_LOAD(s->trace_head[1]);
+    u32 count = head_seq > LP_LOG_TRACE_MAX ? LP_LOG_TRACE_MAX : head_seq;
     u32 start = head_seq - count;
 
     w[0] = LP_LOG_MAGIC;
@@ -1209,7 +1235,15 @@ u32 lp_export(struct live *s, u32 log_path) {
         u32 idx = (start + i) & (LP_TRACE_ENTRIES - 1u);
         u32 *src = s->trace + idx * 8u;
         u32 *dst = w + 32u + i * 8u;
-        for (u32 k = 0u; k < 8u; k++) dst[k] = src[k];
+        /* The writer reserves the slot before publishing its sequence.
+         * Do not truncate the last good log while an event is incomplete. */
+        dst[0] = LP_LOAD(src[0]);
+        for (u32 k = 1u; k < 8u; k++) dst[k] = src[k];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (dst[0] != start + i + 1u || LP_LOAD(src[0]) != dst[0]) {
+            lp_release(raw);
+            return 0u;
+        }
     }
 
     u32 h = 0u;

@@ -33,6 +33,24 @@ LABELS = (
     ("Restart", "重启相机"),
 )
 
+# Pairs 319..325, then 327..343 for lp_status() 6..14 (LP_R_NO_FRAMES
+# through LP_R_WRITE). Success leaves the live mode visible for the next shot.
+STATUS_LABELS = (
+    ("Pre-release on", "预拍已开启"),
+    ("Live Photo on", "实况已开启"),
+    ("Busy", "处理中"),
+    ("Probe OK", "测试完成"),
+    ("No frames", "取景失败"),
+    ("Not ready", "相机未就绪"),
+    ("No memory", "内存不足"),
+    ("Mode error", "切换失败"),
+    ("Encoder error", "编码失败"),
+    ("Hold longer", "半按时间过短"),
+    ("No JPEG", "没有照片"),
+    ("Clip error", "合成失败"),
+    ("Write error", "写入失败"),
+)
+
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "src/media/live_photo.c"
 HEADER = ROOT / "src/media/live_photo.h"

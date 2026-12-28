@@ -125,13 +125,20 @@ def shared() -> dict:
     """Patched C 1.81 EG image, compiled Live Photo kernel, H.264 AUs, and synthetic JPEG."""
     if _shared:
         return _shared
-    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
-        raise RuntimeError("ffmpeg and ffprobe are required for Live Photo tests")
     stock = FIRMWARE.read_bytes()
     lp.check(stock)
     compiled = lp.compile_kernel()
     plan = Plan(stock, tail_base=TAIL, card=True)
     lp.install(plan, compiled, alone=True, pre_mode_ptr=PRE_MODE)
+    _shared.update(stock=stock, compiled=compiled, plan=plan, fields=compiled["fields"],
+                   f=plan.features["live_photo"], **synthetic_media())
+    return _shared
+
+
+def synthetic_media() -> dict:
+    """Generate a test image and encoder data, independent of the camera firmware."""
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        raise RuntimeError("ffmpeg and ffprobe are required for Live Photo tests")
     stream = subprocess.run(
         [
             "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1632x1088:rate=30",
@@ -157,19 +164,13 @@ def shared() -> dict:
     ).stdout
     clean_jpg, jpeg = _build_jpeg(base_jpeg, b"ASCII\0\0\0" + b" " * 36)
     _, jpeg_named = _build_jpeg(base_jpeg, b"ASCII\0\0\0KEEP_MY_NOTE_1234567890")
-    _shared.update(
-        stock=stock,
-        compiled=compiled,
-        plan=plan,
+    return dict(
         units=units,
         headers=headers,
         jpeg=jpeg,
         jpeg_named=jpeg_named,
         pixels=_decode_rgb24(clean_jpg),
-        fields=compiled["fields"],
-        f=plan.features["live_photo"],
     )
-    return _shared
 
 
 def _cfg_bytes(mode: int) -> bytes:
@@ -178,8 +179,8 @@ def _cfg_bytes(mode: int) -> bytes:
 
 
 class Camera:
-    def __init__(self, script=(), **options):
-        s = shared()
+    def __init__(self, script=(), *, runtime=None, **options):
+        s = shared() if runtime is None else runtime
         self.plan, self.f, self.units = s["plan"], s["f"], s["units"]
         self.options = dict(
             stop_after=40, exit_refusals=0, heap=20 << 20, photo_at=900, shot_ms=600,
@@ -192,11 +193,14 @@ class Camera:
         self.script = sorted(script)
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(0x10000000, 0x3000000)
-        u.mem_write(BASE, bytes(self.plan.source))
-        for edit in self.plan.edits:
-            u.mem_write(BASE + edit.offset, edit.replacement)
         u.mem_map(TAIL, 0x20000)
-        u.mem_write(TAIL, bytes(self.plan.tail))
+        if self.plan is not None:
+            u.mem_write(BASE, bytes(self.plan.source))
+            for edit in self.plan.edits:
+                u.mem_write(BASE + edit.offset, edit.replacement)
+            u.mem_write(TAIL, bytes(self.plan.tail))
+        else:
+            u.mem_write(TAIL, s["kernel"])
         u.mem_map(0xC1800000, 0x2000000)
         u.mem_map(HEAP, HEAP_BYTES)
         u.mem_map(ID2E & ~0xFFF, STREAM_BYTES)
@@ -377,17 +381,26 @@ class Camera:
                     width, height, pitch = self.options["frame"]
                     self.u.mem_write(EVENT + i * 0x68 + 0x1A, struct.pack("<6H", pitch, pitch, 0, 0, width, height))
                     self.put(EVENT + i * 0x68 + 0x2C, slot, slot + 0x226500)
-                self.stock.update(range(0x100EDC2C, 0x100EDC5E))
-                self.events.append((0x100EDC2C, 3, EVENT, 2, SCRATCH + 0x3000))
+                if self.plan is None:
+                    self.events.append((self.f["functions"]["lp_frames"], self.state, 3, EVENT, 2))
+                else:
+                    self.stock.update(range(0x100EDC2C, 0x100EDC5E))
+                    self.events.append((0x100EDC2C, 3, EVENT, 2, SCRATCH + 0x3000))
             if self.options["error_at"] and self.encoder and now >= self.options["error_at"]:
                 self.options["error_at"] = None
                 self.byte(ENC, 7)
                 self.encoder = "error"
-                self.events.append((self.f["callback"], 0x420B0082, 0))
+                self.encoder_event(0x420B0082, 0)
             if self.stopping and self.encoder == "open" and now >= self.stopping and self.emitted == self.fed:
                 self.encoder = "stopped"
                 self.byte(ENC, 6)
-                self.events.append((self.f["callback"], 0x420B0001, 0))
+                self.encoder_event(0x420B0001, 0)
+
+    def encoder_event(self, event, arg):
+        if self.plan is None:
+            self.events.append((self.f["functions"]["lp_encoder"], self.state, event, arg))
+        else:
+            self.events.append((self.f["callback"], event, arg))
 
     def sleep(self, ms):
         self.advance(ms)
@@ -514,10 +527,10 @@ class Camera:
         self.put(batch + 4, total)
         self.put(batch + 0x3C8, 3)
         self.unacked.append(total)
-        self.events.append((self.f["callback"], 0x420B0003, batch))
+        self.encoder_event(0x420B0003, batch)
         for _ in range(3):
             self.done += 1
-            self.events.append((self.f["callback"], 0x420B0002, 0))
+            self.encoder_event(0x420B0002, 0)
         return 1
 
     def ack(self, value):
@@ -604,8 +617,9 @@ class LivePhotoTests(unittest.TestCase):
     def result(self, camera: Camera, name: str):
         self.assertEqual(camera.field("result"), RESULT[name])
 
-    def check_file(self, data: bytes, frames: int, first: int = 0, expect_comment: bytes = b"ASCII\0\0\0oplus_8388608"):
-        s = shared()
+    def check_file(self, data: bytes, frames: int, first: int = 0,
+                   expect_comment: bytes = b"ASCII\0\0\0oplus_8388608", *, runtime=None):
+        s = shared() if runtime is None else runtime
         self.assertEqual(_decode_rgb24(data), s["pixels"])
         head = data[:data.index(b"\xff\xdb")]
         self.assertEqual(head.count(b"http://ns.adobe.com/xap/1.0/\0"), 1)
