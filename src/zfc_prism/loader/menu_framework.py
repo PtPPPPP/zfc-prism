@@ -492,7 +492,8 @@ def install_menu_framework(
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
     lp_f = plan.features.get("live_photo")
     if lp_f and capture:
-        from .live_photo import LABELS as LP_LABELS
+        from ..platform.fonts import hans_codepoints, missing_hans_glyphs
+        from .live_photo import LABELS as LP_LABELS, STATUS_LABELS
         assert len(str_ptrs) <= 304
         str_ptrs.extend([0] * (304 - len(str_ptrs)))
         str_ptrs.extend([lp_f["state"], lp_f["functions"]["lp_select"] | 1, lp_f["functions"]["lp_status"] | 1])
@@ -501,6 +502,14 @@ def install_menu_framework(
             str_ptrs.append(plan.alloc(zh.encode("utf-16le") + bytes(2)))
         assert len(str_ptrs) == 317
         str_ptrs.extend([lp_f["functions"]["lp_export"] | 1, lp_f["log_path"]])
+        # This font has a small subset of Chinese characters. The menu uses
+        # the ASCII widget for any unsupported status, never a missing glyph.
+        glyphs = hans_codepoints(plan.source)
+        for en, zh in STATUS_LABELS:
+            str_ptrs.append(plan.alloc(en.encode("ascii") + bytes(1)))
+            str_ptrs.append(0 if missing_hans_glyphs(zh, glyphs)
+                            else plan.alloc(zh.encode("utf-16le") + bytes(2)))
+        assert len(str_ptrs) == 345
     str_table = plan.alloc(struct.pack(f"<{len(str_ptrs)}I", *str_ptrs), name="menu_str_table")
 
     boot_addr = plan.address

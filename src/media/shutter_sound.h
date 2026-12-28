@@ -206,11 +206,13 @@ void sound_action(struct sound *s,U row) {
 
 
 /* On-demand snapshot on menu entry. Never write to SD in a shot callback. */
-static void sound_export(struct sound *s) {
-    if(!s->shots || s->exported==s->shots) return;
+static U sound_export(struct sound *s) {
+    if(!s->shots || s->exported==s->shots) return 1u;
     U buf=cfg_buffer(s);
     WR(buf,0x31444e53);
     for(U k=1;k<16;k++) WR(buf+4*k,RD(PTR(&s->diag_path)+4*k));
     WR(buf+44,s->busy);
-    if(sound_io(s->diag_path,buf,64,1)==64 && !RD(buf+44)) s->exported=RD(buf+4);
+    if(sound_io(s->diag_path,buf,64,1)!=64) return 0u;
+    if(!RD(buf+44)) s->exported=RD(buf+4);
+    return 1u;
 }

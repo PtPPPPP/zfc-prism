@@ -319,6 +319,12 @@ static void snap_stock(struct np3_snap *sn, U desc) {
     }
 }
 
+static int restore_hsl(U handle, const struct np3_snap *sn) {
+    for (U s = 0; s < 12u; s++)
+        if (sn->hsl_mask & (1u << s)) FN3(MIPU_WRITE_HSL)(handle, s, PTR(sn->hsl[s]));
+    return sn->hsl_mask != 0;
+}
+
 static void restore_stock(U handle, struct np3_snap *sn) {
     if (sn->snap_flags & 8u) FN2(MIPU_WRITE_CMAT)(handle, PTR(sn->cmat));
     if (sn->snap_flags & 1u) {
@@ -333,10 +339,7 @@ static void restore_stock(U handle, struct np3_snap *sn) {
         for (U b = 0; b < 2u; b++)
             if (sn->y2c_mask & (1u << b)) FN4(MIPU_WRITE_Y2C)(handle, b, 1u, PTR(sn->y2c[b]));
     }
-    if (sn->snap_flags & 4u) {
-        for (U s = 0; s < 12u; s++)
-            if (sn->hsl_mask & (1u << s)) FN3(MIPU_WRITE_HSL)(handle, s, PTR(sn->hsl[s]));
-    }
+    if (sn->snap_flags & 4u) restore_hsl(handle, sn);
 }
 
 static int apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_t *prm, int force_all) {
@@ -468,7 +471,11 @@ static int apply_direct_isp(U handle, U desc, struct np3_snap *sn, const uint8_t
     /* 4. 32-sector HS01 per-hue Q8 3x3 left-multiply */
     const uint8_t *hs = prm + MP01_BYTES;
     U hs_ptrs = RD(desc + 0x68u);
-    if ((hs_ptrs || force_all) && rd_u32(hs) == HS01_MAGIC && (rd_u32(hs + 4u) & HS01_FLAG_VALID)) {
+    int has_hs = rd_u32(hs) == HS01_MAGIC && (rd_u32(hs + 4u) & HS01_FLAG_VALID);
+    if (force_all && !has_hs) {
+        /* A preset without HS01 must not retain the last preset's hue transform. */
+        wrote |= restore_hsl(handle, sn);
+    } else if (has_hs && (hs_ptrs || force_all)) {
         for (U b = 0; b < 2u; b++) {
             const int16_t *st[6];
             int ok = 1;
@@ -534,7 +541,9 @@ void np3_mipu_hook(struct np3_box *box, U mipu_handle, U mipu_desc, U caller_lr)
         return;
     }
 
-    int force_all = still || (sn->gen_applied != cur_gen);
+    /* Only a Live View preset change may fill missing blocks from its saved
+     * parameters. A still descriptor owns its tables, even on the same ISP. */
+    int force_all = lv && sn->gen_applied != cur_gen;
     int wrote = apply_direct_isp(mipu_handle, mipu_desc, sn, box->active_buf, force_all);
     if (wrote) {
         U latch = (RD(mipu_desc + 0xCCu) && RD(mipu_desc + 0xD0u)) ? 1u : 0u;

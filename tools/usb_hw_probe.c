@@ -79,6 +79,14 @@ static int get_widget_radio(Camera *cam, GPContext *ctx, const char *name, char 
     return rc;
 }
 
+static int save_bytes(const char *path, const char *data, unsigned long size) {
+    if (!size) return GP_ERROR_IO_WRITE;
+    FILE *fp = fopen(path, "wbx");
+    if (!fp) return GP_ERROR_IO_WRITE;
+    int ok = fwrite(data, 1, size, fp) == size;
+    return fclose(fp) == 0 && ok ? GP_OK : GP_ERROR_IO_WRITE;
+}
+
 static int save_preview(Camera *cam, GPContext *ctx, const char *out_path, double *dt_ms, unsigned long *sz) {
     CameraFile *file = NULL;
     int rc = gp_file_new(&file);
@@ -92,11 +100,7 @@ static int save_preview(Camera *cam, GPContext *ctx, const char *out_path, doubl
         rc = gp_file_get_data_and_size(file, &data, &size);
         if (rc >= GP_OK) {
             *sz = size;
-            FILE *fp = fopen(out_path, "wb");
-            if (fp) {
-                fwrite(data, 1, size, fp);
-                fclose(fp);
-            }
+            rc = save_bytes(out_path, data, size);
         }
     }
     gp_file_free(file);
@@ -136,12 +140,9 @@ static int download_file(Camera *cam, GPContext *ctx, const char *folder, const 
         unsigned long size = 0;
         rc = gp_file_get_data_and_size(file, &data, &size);
         if (rc >= GP_OK) {
-            FILE *fp = fopen(dst, "wb");
-            if (fp) {
-                fwrite(data, 1, size, fp);
-                fclose(fp);
-            }
-            printf("DOWNLOADED path=%s/%s bytes=%lu dst=%s\n", folder, name, size, dst);
+            rc = save_bytes(dst, data, size);
+            if (rc >= GP_OK)
+                printf("DOWNLOADED path=%s/%s bytes=%lu dst=%s\n", folder, name, size, dst);
         }
     }
     gp_file_free(file);
@@ -224,6 +225,7 @@ int main(int argc, char **argv) {
     }
     get_widget_radio(cam, ctx, "capturetarget", orig_target, sizeof(orig_target));
 
+    printf("SAMPLE_PLAN base=%d af=%d window=%dms\n", lv_frames, af_cycles, af_hold_ms);
     int lv_ok = 0;
     for (int i = 0; i < lv_frames; i++) {
         snprintf(pathbuf, sizeof(pathbuf), "%s/lv/base_%02d.jpg", out_dir, i);
@@ -243,20 +245,27 @@ int main(int argc, char **argv) {
         for (int cyc = 0; cyc < af_cycles; cyc++) {
             double t0 = now_ms();
             int arc = set_widget_toggle(cam, ctx, "autofocusdrive", 1);
-            double adt = now_ms() - t0;
+            double returned = now_ms();
+            double adt = returned - t0;
             printf("AF_CYCLE %d drive rc=%d (%s) dt=%.1fms\n",
                    cyc, arc, gp_result_as_string(arc), adt);
-            if (af_hold_ms > 0) usleep((useconds_t)af_hold_ms * 1000u);
+            if (arc < GP_OK) continue;
+            /* Sample as soon as the drive call returns, halfway through the
+             * requested window and at its end. Do not add preview I/O time to
+             * the schedule. The camera can block inside the drive call. */
             for (int f = 0; f < 3; f++) {
                 snprintf(pathbuf, sizeof(pathbuf), "%s/lv/af%d_%d.jpg", out_dir, cyc, f);
+                double wait_ms = returned + af_hold_ms * f / 2.0 - now_ms();
+                if (wait_ms > 0) usleep((useconds_t)(wait_ms * 1000.0));
+                double offset = now_ms() - returned;
                 double dt = 0.0;
                 unsigned long sz = 0;
                 rc = save_preview(cam, ctx, pathbuf, &dt, &sz);
                 if (rc >= GP_OK) {
-                    printf("LV_AF %d_%d ok dt=%.1fms bytes=%lu\n", cyc, f, dt, sz);
+                    printf("LV_AF %d_%d ok dt=%.1fms bytes=%lu offset=%.1fms\n", cyc, f, dt, sz, offset);
                 } else {
-                    printf("LV_AF %d_%d ERR rc=%d (%s) dt=%.1fms\n",
-                           cyc, f, rc, gp_result_as_string(rc), dt);
+                    printf("LV_AF %d_%d ERR rc=%d (%s) dt=%.1fms offset=%.1fms\n",
+                           cyc, f, rc, gp_result_as_string(rc), dt, offset);
                 }
             }
         }
@@ -283,7 +292,8 @@ int main(int argc, char **argv) {
                    i + 1, rc, gp_result_as_string(rc), dt, cap_path.folder, cap_path.name);
             if (rc >= GP_OK) {
                 snprintf(pathbuf, sizeof(pathbuf), "%s/captured/cap%d_%s", out_dir, i + 1, cap_path.name);
-                download_file(cam, ctx, cap_path.folder, cap_path.name, pathbuf);
+                int drc = download_file(cam, ctx, cap_path.folder, cap_path.name, pathbuf);
+                if (drc < GP_OK) printf("DOWNLOAD %d ERR rc=%d\n", i + 1, drc);
             }
         }
         if (changed) {

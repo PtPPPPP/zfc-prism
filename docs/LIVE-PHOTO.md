@@ -1,5 +1,12 @@
 # Live Photo Port — Nikon Z fc C 1.81 (`feat/live-photo`, Phase 1 Standalone)
 
+For the current offline changes, see [取景和实况照片离线排查](OFFLINE-CHECK.md).
+The merger now trims leading predicted frames when the encoder's first usable IDR
+differs from the estimated GOP boundary. The suffix must still have at least ten
+frames. LPL1 event 8 records the trim count in its last argument. Event 16
+reports that no IDR left a long enough suffix. These changes have only been
+exercised with synthetic input and are separate from the earlier builds below.
+
 SPDX-License-Identifier: MIT
 Derived from `WonderLantern/wonder-lantern-z30` (`research/live_photo/live_photo.c`, `features/research/live_photo.py`, `tests/test_live_photo.py`, MIT) and `WonderLantern/wonder-lantern-z5` Live Photo design (MIT). See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
