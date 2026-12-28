@@ -1,5 +1,11 @@
-# Nikon Z fc C 1.81 · 六项修复全合包已写卡，待实机复测
+# Nikon Z fc C 1.81 · PR #1 (`a05e2ca`) 全门禁通过，待写卡
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。
+
+## 2026-12-28 · PR #1 (`a05e2ca`) 拉取、审核与全门禁通过（未写卡）
+- 已快进拉取 PR #1（取景切屏重校 + RGB 直方图增量行同步、NP3 静态表隔离 + 缺 HS01 恢复、Live Photo 非 IDR 首帧裁剪 + 菜单互斥/失败文案/导出重试、`tools/zfc_check{,_gui}.py` 与 USB 回放增强）。审阅无代码缺陷；`STATUS_LABELS` 12/13 中文在库，「Not ready」因缺「绪」自动回退 ASCII。
+- 同步冻结哈希：`tools/build_m17.py` `FROZEN[0]=630bb1b4…`（`fn-lut` `477,456` B），`tools/build_batch3.py` `M17_CURRENT=aea88708…`（`m17` `39,492` B），`FROZEN[1]=84c8f042…` 未变。
+- **验证**（全部 0 跳过、`WL.LOG=S=01`、`unmodeled=copy_reject=0`）：PR #1 离线测试 **80/80**；`m15` `202,764` B（`20`+`1`）；`m17` `39,492` B / 合包 `593,736` B（`36`+`3/3`）；`batch3` `142,472` B / 合包 `620,632` B（`8`+`3/3`）；`live-photo` `39,544` B / **最终全合包 `661,268` B、`92` 编辑、SHA-256 `6df8241fedc604796c0bd2bbaeaab0a41f8eff77577cd6b7aafcbb7ff57ceafa`**（`46`+`20 subtests`+`4/4`、`m17_mutex_verified: true`）；`fn-lut`（`87`+`7`）；`m18` `87,160` B / 合包 `564,600` B（`16`+`2/2`）。
+- `tools/zfc_check.py` 与 `tools/usb_hw_test.py --analyze-dir` 已在真实归档 `hw-test-3`/`hw-test-4` 冒烟通过。**未写卡，`camera_verified: false`**；插入 SD `5AD1-6B03` 后即可部署 `outputs/phase4/live-photo/with-full/WL.PAT`。
 
 ## 2026-12-27 · 六项修复与写卡（main · `0b4179f`，基线 `49041a9`）
 - **最新卡状态** 21:55 从 `1fb577d` 重写同一份已验证全合包。只读重挂后 `ZFC` 下 167 个文件全部校验通过，已安全卸载。`WL.33P` 与当前包相同，回退到修复前请用 `WL.32P`。写前副本及清单见 `outputs/phase4/live-photo/redeploy-1fb577d-20261227-215530/`。

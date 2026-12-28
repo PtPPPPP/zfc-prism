@@ -19,7 +19,7 @@ from zfc_prism.wlcp import CHECK_BASES, LINK_BASE, relocate, unpack_wlcp
 OUT = ROOT / "outputs/phase4/batch3"
 B3 = tuple("b3_"+k for k in "init action latch prepare row search drive overlay star".split())
 M17_OLD = "e656b4aa049f810bf54f73a546b132932afeffb1fa0443cbdeb58382ed19e5b8"
-M17_CURRENT = "12d436c3935332ea4c15d36efb66dc43abaefba5938f34ec31b4db779adf9499"
+M17_CURRENT = "aea887086e63c4bca1933ca698edfefb3e480f1b42af722191809b48591b3581"
 
 
 def historical_m17():
