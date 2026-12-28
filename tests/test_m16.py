@@ -478,6 +478,33 @@ def test_cloud_np3_mipu_direct_isp_and_restore(np3_kernel):
     assert len(calls["cmat"]) == 1
     assert calls["rgb65"] == [] and calls["y2c"] == [] and calls["hsl"] == []
     assert calls["latch"] == [(handle, 1)]
+    # A partial still descriptor on the same ISP instance must never inherit
+    # the previous viewfinder's tone, saturation or hue tables.
+    calls = {k: [] for k in calls}
+    _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9730 + 5)
+    assert len(calls["cmat"]) == 1 and calls["latch"] == [(handle, 1)]
+    assert calls["rgb65"] == [] and calls["y2c"] == [] and calls["hsl"] == []
+    calls = {k: [] for k in calls}
+    uc.mem_write(desc + 0x54, bytes(4))
+    _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9730 + 5)
+    assert not any(calls.values())
+    uc.mem_write(desc + 0x54, struct.pack("<I", stock_cmat))
+
+    # A new LV preset without HS01 must release the previous hue transform
+    # even when this particular update supplies only a matrix.
+    entry1 = entry0 + 884
+    uc.mem_write(entry1, bytes(uc.mem_read(entry0, 884)))
+    uc.mem_write(entry1 + 36 + 144, bytes(8))
+    assert _call(uc, CODE_BASE + syms["np3_select_slot"], box_addr, 2, 0, 0) == 1
+    _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9C9A + 5)
+    assert len(calls["hsl"]) == 12
+    for bank, values in calls["hsl"]:
+        assert values == ((256,) * 32 if bank < 4 else (0,) * 32)
+    assert calls["latch"] == [(handle, 1)]
+    calls = {k: [] for k in calls}
+    _call(uc, CODE_BASE + syms["np3_mipu_hook"], box_addr, handle, desc, 0x100C9C9A + 5)
+    assert calls["hsl"] == []
+    assert _call(uc, CODE_BASE + syms["np3_select_slot"], box_addr, 1, 0, 0) == 1
     # Restore descriptors for Still and OFF restore checks.
     uc.mem_write(desc + 0x64, struct.pack("<I", rg_ptrs))
     uc.mem_write(desc + 0x68, struct.pack("<I", hs_ptrs))
