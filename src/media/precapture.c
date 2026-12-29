@@ -605,8 +605,8 @@ void pc_icon(struct queue *q) {
         int on=(!x || x==19 || !y || y==11 || (y>=4 && y<8 && x>=3 && x<3+bars*3));
         volatile u32 *p=(u32 *)fb+(42+y)*720+44+x;
         u32 cur=*p;
-        if (on) {
-            if ((cur==old_col || !cur) && cur!=color) { *p=color; dirty=1; }
+        if (on && color) {
+            if ((cur==old_col || !cur || cur==0xb8000000u) && cur!=color) { *p=color; dirty=1; }
         } else if (old_col && cur==old_col) {
             *p=0; dirty=1;
         }

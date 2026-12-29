@@ -1,5 +1,13 @@
-# Nikon Z fc C 1.81 · PR #1 (`a05e2ca`) 全门禁通过，待写卡
+# Nikon Z fc C 1.81 · XPAN 遮罩角标可见性与诊断自动导出（待写卡）
 启动只读本页。主仓库 `zfc-prism-main`，模拟器位于相邻 `zfc-qemu`。
+
+## 2026-12-29 · `hw-test-6` 取证 + 角标遮罩修复 + 后台空闲自动导出
+- **`hw-test-6`（SD `5AD1-6B03` 归档于 `outputs/phase4/live-photo/hw-test-6/`）**：运行 `6df8241f`，`WL.LOG=S=01`，`DSC_8190..8191.JPG` 为有效 `5568×2048` XPAN JPEG，`LPV.BIN mode=2`、`VIEWCFG.BIN mask=1 (XPAN)`，无 `LVP_*.JPG`，`LPLOG.BIN`/`VIEWLOG.BIN` 因需手动进菜单导出仍停留在 12-28。
+- **两项根因修复**：
+  1. **画幅遮罩隐藏角标**：`view_mask_overlay` 先在 `y=0..107` 绘 `0xb8000000`，导致位于顶部的 `lp_osd`/`pc_icon`（仅覆写 `0`/旧色）在 XPAN 等遮罩下完全不绘制；改为允许覆写 `0xb8000000` 并清除回 `0`（不触碰邻近遮罩像素，保留局部 `<40 KiB` 清洗）。
+  2. **空闲自动导出 + `w[27..30]` 遥测**：`lp_tick` 仅在完全空闲且卡已挂载时自动写入 `A:\ZFC\LPLOG.BIN`（开机首次 + `trace_head` 变更节流 ≥2 s）与 `with-full` 128 B EVF `VIEWLOG.BIN`（`evf_calls` 变更节流 ≥5 s）；`LPLOG.BIN` 补写 `w[27]=lp_blocked`、`w[28]=LP_NOW`、`w[29]=keys|vk|ui|busy`、`w[30]=exported_seq`，`tools/zfc_check.py` 同步解码。
+- **冻结哈希**：`M17_CURRENT=3b6a40a5…`（`m17` `39,508` B）；`FROZEN[0]=630bb1b4…` 与 `FROZEN[1]=84c8f042…` 未变。
+- **验证（0 跳过、`WL.LOG=S=01`、`unmodeled=copy_reject=0`）**：离线/USB `70/70`；`m15` `202,764` B（`20`+`1`）；`m17` `39,508` B / 合包 `593,736` B（`37`+`3/3`）；`batch3` `142,472` B / 合包 `620,632` B（`8`+`3/3`）；`live-photo` `39,996` B / **全合包 `661,720` B、`92` 编辑、SHA-256 `c1bb4587243e9721c2fb24c587d932960a95b1ed5d64972937453d5bb2834232`**（`48`+`20 subtests`+`4/4`、`kernel_bytes=13,336 <= 16,384`、`m17_mutex_verified: true`）；`fn-lut`（`87`+`7`）；`m18` `87,160` B / 合包 `564,600` B（`16`+`2/2`）。**`camera_verified: false`**。
 
 ## 2026-12-28 · PR #1 (`a05e2ca`) 拉取、审核与全门禁通过（未写卡）
 - 已快进拉取 PR #1（取景切屏重校 + RGB 直方图增量行同步、NP3 静态表隔离 + 缺 HS01 恢复、Live Photo 非 IDR 首帧裁剪 + 菜单互斥/失败文案/导出重试、`tools/zfc_check{,_gui}.py` 与 USB 回放增强）。审阅无代码缺陷；`STATUS_LABELS` 12/13 中文在库，「Not ready」因缺「绪」自动回退 ASCII。

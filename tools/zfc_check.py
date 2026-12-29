@@ -128,7 +128,11 @@ def parse_log(name: str, data: bytes) -> dict:
                 owned=w[8], sessions=w[9], saved=w[10], fps=w[11] / 10, real=w[16],
                 copy_errors=w[18], encoder_error=w[19], status=w[20], pre_active=bool(w[21]),
                 skipped_before_idr=skipped, no_idr=no_idr,
-                blocked=[s for i, s in enumerate(BLOCKS) if refused & (1 << i)], events=events)
+                blocked=[s for i, s in enumerate(BLOCKS) if refused & (1 << i)],
+                live_blocked=[s for i, s in enumerate(BLOCKS) if w[27] & (1 << i)],
+                now_ms=w[28], view_kind=(w[29] >> 8) & 0xFF, ui_phase=(w[29] >> 16) & 0xFF,
+                overlay_busy=(w[29] >> 24) & 3, exported_seq=w[30],
+                events=events)
 
 
 def _boxes(data: bytes):
@@ -435,6 +439,10 @@ def format_report(report: dict) -> str:
         lines.append(f"实况记录   导出时{LIVE[lp['mode']]}，启动 {lp['sessions']} 次，保存 {lp['saved']} 次")
         lines.append(f"最近结果   {_name(RESULT, lp['result'])}，上次会话有效帧 {lp['real']}，"
                      f"帧率 {lp['fps']:.1f}，复制错误 {lp['copy_errors']} 次")
+        if lp.get("now_ms") or lp.get("live_blocked"):
+            blocked_txt = "、".join(lp["live_blocked"]) if lp.get("live_blocked") else "无"
+            lines.append(f"实时状态   运行 {lp.get('now_ms', 0)} ms，界面 {lp.get('ui_phase', 0)}，"
+                         f"取景类型 {lp.get('view_kind', 0):#x}，阻塞 {blocked_txt}")
     for p in report["photos"]:
         label = "普通 JPEG 或未检测到 Z fc 实况结构"
         if p["kind"] == "lvp":

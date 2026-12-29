@@ -1349,6 +1349,121 @@ class LivePhotoTests(unittest.TestCase):
         got_id = struct.unpack("<I", u.mem_read(lp_f["state"] + s["fields"]["photo_id"], 4))[0]
         self.assertEqual((got_id, pre_calls), (PHOTO_ID, [("stock", 0x041A0031, EVENT + 0x400)]))
 
+    def test_lp_osd_visible_over_aspect_mask(self):
+        camera = Camera()
+        u = camera.u
+        u.mem_map(0x20144000, 0x2000)
+        fb = 0xC6000000
+        u.mem_map(fb, 720 * 480 * 4)
+        dim = SCRATCH + 0x7000
+        handle = 0x55
+        shade = 0xB8000000
+        u.mem_write(dim, struct.pack("<I", 720 | (480 << 16)))
+        u.mem_write(0xC1823DA0, struct.pack("<I", handle))
+        u.mem_write(0xC1825B01, b"\0")
+        u.mem_write(0x20145200, struct.pack("<I", 1))
+        u.mem_write(fb, struct.pack("<I", shade) * (720 * 480))
+        flushes = []
+        cleans = []
+        camera.calls[0x1044B652] = lambda a: dim
+        camera.calls[0x1021553E] = lambda h: fb if h == handle else 0
+        camera.calls[0x1044DDF2] = lambda a: flushes.append(a) or 0
+        camera.calls[0x1002C1E4] = lambda addr, n: cleans.append((addr, n)) or 0
+        osd_fn = camera.f["functions"]["lp_osd"]
+
+        # Mode LIVE over XPAN top shade (0xb8000000) draws green badge visibly with partial clean only.
+        camera.set("mode", LIVE)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(flushes, [])
+        self.assertEqual(len(cleans), 1)
+        self.assertLess(cleans[0][1], 40960)
+        px = lambda x, y: struct.unpack("<I", u.mem_read(fb + (y * 720 + x) * 4, 4))[0]
+        self.assertEqual(px(76, 47), 0xFF48FF80)
+        self.assertEqual(px(76, 41), 0xFF48FF80)
+        self.assertEqual(px(70, 41), shade)  # corner outside ring stays shade
+
+        # Repeat draw is skipped with zero cleans.
+        cleans.clear()
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(cleans, [])
+
+        # Mode OFF clears only badge pixels back to 0, leaving surrounding shade untouched.
+        camera.set("mode", OFF)
+        camera.call(osd_fn, camera.state, check_abi=True)
+        self.assertEqual(len(cleans), 1)
+        self.assertEqual(px(76, 47), 0)
+        self.assertEqual(px(76, 41), 0)
+        self.assertEqual(px(70, 41), shade)
+        self.assertEqual(flushes, [])
+
+    def test_lp_tick_idle_auto_export_and_evf_log(self):
+        camera = Camera()
+        u = camera.u
+        u.mem_write(0xC180FFE4, b"\1")
+        u.mem_write(0xC1823D37, b"\1")
+        u.mem_write(0xC182CF20, b"\x12")
+        u.mem_write(0xC18A9E01, b"\x09")
+        u.mem_write(0xC18895C0, struct.pack("<II", 0, 0))
+        u.mem_write(0xC18AA618, struct.pack("<I", 0))
+        # Fake view struct with evf_calls at offset 152 and stubbed view_export function.
+        view_ptr = SCRATCH + 0x7400
+        u.mem_write(view_ptr + 152, struct.pack("<I", 0))
+        view_fn = 0x1044B660
+        view_calls = []
+        camera.calls[view_fn] = lambda vp: view_calls.append(vp) or 1
+        camera.set("view_ptr", view_ptr)
+        camera.set("view_export_fn", view_fn | 1)
+        camera.set("mode", LIVE)
+        tick_fn = camera.f["functions"]["lp_tick"]
+
+        # While holding half-press, idle auto-export must not run.
+        camera.ms = 1000
+        u.mem_write(0xC18EBB60, struct.pack("<I", camera.ms))
+        u.mem_write(KEYS + 4, struct.pack("<I", HALF))
+        camera.call(tick_fn, camera.state, check_abi=True)
+        self.assertNotIn("A:\\ZFC\\LPLOG.BIN", camera.files)
+        self.assertEqual(view_calls, [])
+
+        # Release shutter while idle -> writes initial LPLOG.BIN with live gate telemetry.
+        u.mem_write(KEYS + 4, struct.pack("<I", 0))
+        camera.call(tick_fn, camera.state, check_abi=True)
+        self.assertIn("A:\\ZFC\\LPLOG.BIN", camera.files)
+        w = struct.unpack("<" + "I" * (2176 // 4), camera.files["A:\\ZFC\\LPLOG.BIN"])
+        self.assertEqual(w[28], 1000)
+        self.assertEqual((w[29] >> 8) & 0xFF, 0x12)
+        self.assertEqual((w[29] >> 16) & 0xFF, 1)
+        self.assertEqual(view_calls, [])
+
+        # Advance trace_head[1] (with published trace entry seq=1) and evf_calls before throttle window.
+        u.mem_write(camera.state + camera.f["fields"]["trace"], struct.pack("<8I", 1, 10, 2500, 0, 0, 0, 0, 0))
+        u.mem_write(camera.state + camera.f["fields"]["trace_head"] + 4, struct.pack("<I", 1))
+        u.mem_write(view_ptr + 152, struct.pack("<I", 3))
+        del camera.files["A:\\ZFC\\LPLOG.BIN"]
+        camera.ms = 2500
+        u.mem_write(0xC18EBB60, struct.pack("<I", camera.ms))
+        camera.call(tick_fn, camera.state, check_abi=True)
+        self.assertNotIn("A:\\ZFC\\LPLOG.BIN", camera.files)
+        # First EVF export runs immediately once evf_calls > 0.
+        self.assertEqual(view_calls, [view_ptr])
+
+        # After 2000 ms throttle, LPLOG.BIN auto-exports again with updated trace_head[1]=1.
+        camera.ms = 3100
+        u.mem_write(0xC18EBB60, struct.pack("<I", camera.ms))
+        camera.call(tick_fn, camera.state, check_abi=True)
+        w2 = struct.unpack("<" + "I" * (2176 // 4), camera.files["A:\\ZFC\\LPLOG.BIN"])
+        self.assertEqual(w2[22], 1)
+        self.assertEqual(w2[28], 3100)
+        # EVF export is throttled for 5000 ms even if evf_calls grows.
+        u.mem_write(view_ptr + 152, struct.pack("<I", 7))
+        camera.ms = 7000
+        u.mem_write(0xC18EBB60, struct.pack("<I", camera.ms))
+        camera.call(tick_fn, camera.state, check_abi=True)
+        self.assertEqual(view_calls, [view_ptr])
+        camera.ms = 7600
+        u.mem_write(0xC18EBB60, struct.pack("<I", camera.ms))
+        camera.call(tick_fn, camera.state, check_abi=True)
+        self.assertEqual(view_calls, [view_ptr, view_ptr])
+
 
 if __name__ == "__main__":
     unittest.main()

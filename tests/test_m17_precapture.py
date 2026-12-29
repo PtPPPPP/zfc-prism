@@ -346,6 +346,43 @@ def test_icon_bar_clear(m):
     assert 0x1044ddf2 not in m.calls
 
 
+def test_pc_icon_visible_over_aspect_mask(m):
+    fb = 0xc3800000
+    dim = R
+    shade = 0xb8000000
+    m.put(dim, 720 | (480 << 16))
+    m.put(0xc1823da0, 1)
+    m.u.mem_write(0xc1825b01, b"\x00")
+    m.u.mem_map(0x20144000, 0x2000)
+    m.put(0x20145200, 1)
+    m.u.mem_write(fb, shade.to_bytes(4, "little") * (720 * 480))
+    cleans = m.cleans
+    cleans.clear()
+    def fb_hook(u, addr, size, _):
+        m.calls.append(addr)
+        u.reg_write(a.UC_ARM_REG_R0, fb)
+        u.reg_write(a.UC_ARM_REG_PC, u.reg_read(a.UC_ARM_REG_LR))
+    for addr, val in ((0x1044b652, dim), (0x1044ddf2, 0)):
+        m.services[addr] = val
+        m.u.hook_add(UC_HOOK_CODE, m.service, begin=addr, end=addr)
+    m.u.hook_add(UC_HOOK_CODE, fb_hook, begin=0x1021553e, end=0x1021553e)
+    px = lambda buf, x, y: m.get(buf + ((42 + y) * 720 + 44 + x) * 4)
+    m.put(m.q, 2)  # Pre 3 (3 bars)
+    m.run("icon")
+    assert px(fb, 0, 0) == 0xffe0e0e0 and px(fb, 10, 5) == 0xffe0e0e0
+    assert px(fb, 1, 1) == shade  # interior background untouched
+    assert cleans == [(fb + 42 * 720 * 4, 12 * 720 * 4)]
+    assert 0x1044ddf2 not in m.calls
+    # Clear icon -> restores drawn pixels to 0 while keeping surrounding mask shade.
+    m.put(m.q, 0)
+    cleans.clear()
+    m.run("icon")
+    assert px(fb, 0, 0) == 0 and px(fb, 10, 5) == 0
+    assert px(fb, 1, 1) == shade
+    assert cleans == [(fb + 42 * 720 * 4, 12 * 720 * 4)]
+    assert 0x1044ddf2 not in m.calls
+
+
 def test_hot_path_fast_exits(m):
     # mode=1 (Measure): KEYS updates sw0 only when changed and never calls clock/pending.
     m.put(m.q, 1)

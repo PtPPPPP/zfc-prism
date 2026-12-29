@@ -141,6 +141,10 @@ def build() -> tuple[dict, dict]:
         lp_f = plan.features["live_photo"]
         pre_f = plan.features["precapture"]
         plan.put(lp_f["state"] + 12, struct.pack("<I", pre_f["state"]))
+        if "view" in plan.features and "view_export" in plan.features["view"]:
+            v = plan.features["view"]
+            plan.put(lp_f["state"] + lp_f["fields"]["view_ptr"], struct.pack("<I", v["state"]))
+            plan.put(lp_f["state"] + lp_f["fields"]["view_export_fn"], struct.pack("<I", v["view_export"] | 1))
         # Run lp_init AFTER pc_boot so M17 PRECFG.BIN is loaded before mutual exclusion check.
         plan.on_load(lp_f["boot"])
 

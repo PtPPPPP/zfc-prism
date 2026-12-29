@@ -1041,6 +1041,30 @@ static u32 lp_session(struct live *s, u32 mode) {
     return (mode == LP_PROBE) ? lp_probe(s) : lp_record(s);
 }
 
+u32 lp_export(struct live *s, u32 log_path);
+
+static void lp_auto_export(struct live *s) {
+    if (LP_LOAD(s->owned) || LP_LOAD(s->step) || (lp_keys() & (LP_HALF | LP_FULL)) ||
+        LP_PHASE != 9u || LP_WORD(LP_FILE_SLOT) || LP_WORD(LP_FILE_SLOT + 4u) ||
+        LP_PENDING || !LP_BYTE(0xc180ffe4u))
+        return;
+    u32 now = LP_NOW;
+    if (s->log_path) {
+        u32 seq = LP_LOAD(s->trace_head[1]);
+        if (!s->exported_at || (seq != s->exported_seq && (now - s->exported_at) >= 2000u)) {
+            s->exported_at = now ? now : 1u;
+            if (lp_export(s, s->log_path)) s->exported_seq = seq;
+        }
+    }
+    if (s->view_ptr && s->view_export_fn) {
+        u32 evf = LP_WORD(s->view_ptr + 152u);
+        if (evf > s->view_evf_seen && (!s->view_exported_at || (now - s->view_exported_at) >= 5000u)) {
+            s->view_exported_at = now ? now : 1u;
+            if (((u32 (*)(u32))(uintptr_t)(s->view_export_fn | 1u))(s->view_ptr)) s->view_evf_seen = evf;
+        }
+    }
+}
+
 void lp_tick(struct live *s) {
     u32 mode = LP_LOAD(s->mode);
     if (LP_LOAD(s->owned)) {
@@ -1066,9 +1090,9 @@ void lp_tick(struct live *s) {
         }
         return;
     }
-    if (!mode) { s->held = 0u; s->latched = 0u; return; }
+    if (!mode) { s->held = 0u; s->latched = 0u; lp_auto_export(s); return; }
     u32 k = lp_keys();
-    if (!(k & LP_HALF)) { s->held = 0u; s->latched = 0u; return; }
+    if (!(k & LP_HALF)) { s->held = 0u; s->latched = 0u; lp_auto_export(s); return; }
     if (s->latched) return;
     if (k & LP_FULL) {
         s->latched = 1u;
@@ -1151,10 +1175,14 @@ u32 lp_select(struct live *s, u32 mode) {
 void lp_init(struct live *s, u32 cfg_path, u32 pre_mode_ptr) {
     u32 eff_cfg = cfg_path ? cfg_path : s->cfg_path;
     u32 eff_pre = pre_mode_ptr ? pre_mode_ptr : s->pre_mode_ptr;
+    u32 eff_view = s->view_ptr;
+    u32 eff_view_fn = s->view_export_fn;
     lp_zero(&s->cfg, sizeof(*s) - offsetof(struct live, cfg));
     s->osd_color = 0u;
     s->cfg_path = eff_cfg;
     s->pre_mode_ptr = eff_pre;
+    s->view_ptr = eff_view;
+    s->view_export_fn = eff_view_fn;
     s->magic = LP_MAGIC;
     s->trace_head[0] = LP_MAGIC;
     s->trace_head[2] = LP_TRACE_ENTRIES;
@@ -1230,6 +1258,11 @@ u32 lp_export(struct live *s, u32 log_path) {
     w[24] = LP_PROFILE | ((u32)LP_PHASE << 8) | ((u32)LP_KEEP_P3 << 16) | ((u32)LP_BYTE(LP_ENC) << 24);
     w[25] = s->osd_fb[0];
     w[26] = s->osd_draws;
+    w[27] = lp_blocked(s);
+    w[28] = LP_NOW;
+    w[29] = lp_keys() | ((u32)LP_VIEW_KIND << 8) | ((u32)LP_UI_PHASE << 16) |
+            ((LP_OVERLAY_BUSY0 ? 1u : 0u) << 24) | ((LP_OVERLAY_BUSY1 ? 1u : 0u) << 25);
+    w[30] = s->exported_seq;
 
     for (u32 i = 0u; i < count; i++) {
         u32 idx = (start + i) & (LP_TRACE_ENTRIES - 1u);
@@ -1301,8 +1334,8 @@ void lp_osd(struct live *s) {
             int draw = (d2 >= 25 && d2 <= 36) || (d2 <= 4);
             volatile u32 *p = (volatile u32 *)(uintptr_t)fb + (41u + y) * 720u + 70u + x;
             u32 cur = *p;
-            if (draw) {
-                if ((cur == old_col || !cur) && cur != color) { *p = color; dirty = 1; }
+            if (draw && color) {
+                if ((cur == old_col || !cur || cur == 0xb8000000u) && cur != color) { *p = color; dirty = 1; }
             } else if (old_col && cur == old_col) {
                 *p = 0u;
                 dirty = 1;

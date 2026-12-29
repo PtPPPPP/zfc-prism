@@ -169,3 +169,15 @@ Note: L2 tests generate synthetic H.264/JPEG media via `ffmpeg` and verify `1632
 - **半按变灰（NP3/MIPU）**：`photo_fx.py` 对 `0x100C9092` 非零返回执行 `cbnz r4, mipu_skip`；`cloud_np3.c` 增加 `box->busy` 并发保护、60 Hz 局部提交增量跳过未变块，并在写入/恢复后调用 `MIPU_LATCH (0x1011BD12)`。
 - **最终全合包**：`outputs/phase4/live-photo/with-full/WL.PAT` **`658,416` B**、`92` 编辑、SHA-256 `14ae3f06e3474fc5875ffdb280a79b1ec07949b2e278bbb2368a9c7fa3da649b`（独立包 `38,840` B、`11476dff…`）。
 - **验证**：`fast_gate.py live-photo` L2 `39 passed, 14 subtests passed`、L3 QEMU `4/4`（`WL.LOG=S=01`、`unmodeled=copy_reject=0`、`m17_mutex_verified: true`）；`m15` / `m17` / `batch3` / `fn-lut` / `m18` 全 L1+L2+L3 通过（0 跳过）。**`camera_verified: false`**。
+
+## 2026-12-29 · XPAN 遮罩角标可见性与后台空闲自动导出
+
+- **角标可见性修复**：在 `OSD@0x1032402E` 链上 `view_mask_overlay` 先绘制 `0xb8000000` 遮罩覆盖 LCD `y=0..107`。`lp_osd`（`(70..83, 41..54)`）与 `pc_icon`（`(44..63, 42..53)`）现将 `0xb8000000` 视为可覆写背景，关闭时仅将本图标像素清回 `0`（由下次 `view_mask_overlay` 自动补回遮罩），保留局部 `<40 KiB` 清洗与零 `0x1044DDF2` 策略。
+- **后台空闲自动导出**：`lp_tick` 仅在完全空闲（`!owned && !step && !(keys & (HALF|FULL)) && LP_PHASE==9 && !FILE_SLOT[0..1] && !LP_PENDING && card_mounted`）时自动写入 `A:\ZFC\LPLOG.BIN`（开机首次及 `trace_head[1]` 变更节流 ≥2,000 ms）；在 `with-full` 组合包中（通过 `view_ptr` 与 `view_export_fn` 接线并在 `lp_init` 跨 `lp_zero` 保留），当 `view->evf_calls`（偏移 `152`）增加时节流 ≥5,000 ms 自动导出 128 B EVF `VIEWLOG.BIN`。
+- **`LPLOG.BIN` 新增只读遥测字（包含于 `w[31]` 校验和）**：
+  - `w[27]`：当前 `lp_blocked(s)` 位图
+  - `w[28]`：`LP_NOW`（运行毫秒低 32 位）
+  - `w[29]`：`lp_keys() | (LP_VIEW_KIND << 8) | (LP_UI_PHASE << 16) | ((LP_OVERLAY_BUSY0 != 0) << 24) | ((LP_OVERLAY_BUSY1 != 0) << 25)`
+  - `w[30]`：`exported_seq`
+  - `tools/zfc_check.py` 已兼容旧日志（`w[27..30]==0`）与新遥测解码。
+- **最终产物**：`outputs/phase4/live-photo/with-full/WL.PAT` **`661,720` B**、`92` 编辑、`kernel_bytes=13,336`、SHA-256 `c1bb4587243e9721c2fb24c587d932960a95b1ed5d64972937453d5bb2834232`（独立包 `39,996` B、`2112aceb…`）。**`camera_verified: false`**。

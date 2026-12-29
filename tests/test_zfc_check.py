@@ -121,3 +121,25 @@ def test_no_guess_from_empty_input(tmp_path):
     assert check.main([str(tmp_path / "missing")]) == 2
     assert check.main([str(tmp_path), "--extract", str(tmp_path / "bad.mp4")]) == 2
     assert not list(tmp_path.iterdir())
+
+
+def test_lplog_decodes_live_gate_telemetry_and_legacy_zero():
+    legacy = check.parse_log("LPLOG.BIN", lp_data())
+    assert legacy["live_blocked"] == []
+    assert legacy["now_ms"] == 0
+    assert legacy["view_kind"] == 0 and legacy["ui_phase"] == 0 and legacy["overlay_busy"] == 0
+    assert legacy["exported_seq"] == 0
+
+    w = list(struct.unpack("<544I", lp_data()))
+    w[27] = (1 << 1) | (1 << 5)
+    w[28] = 4321
+    w[29] = (0x12 << 8) | (2 << 16) | (1 << 24)
+    w[30] = 74
+    w[31] = check._checksum(w[:31] + w[32:])
+    parsed = check.parse_log("LPLOG.BIN", words(w))
+    assert parsed["live_blocked"] == ["界面未就绪", "卡未就绪"]
+    assert parsed["now_ms"] == 4321
+    assert parsed["view_kind"] == 0x12 and parsed["ui_phase"] == 2 and parsed["overlay_busy"] == 1
+    assert parsed["exported_seq"] == 74
+    text = check.format_report(dict(logs={"LPLOG.BIN": parsed}, photos=[], errors={}, hints=[]))
+    assert "4321 ms" in text and "卡未就绪" in text

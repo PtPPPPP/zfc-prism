@@ -64,6 +64,7 @@ _Static_assert(offsetof(struct view,scratch)==68,"view scratch");
 _Static_assert(offsetof(struct view,render_calls)==72 && offsetof(struct view,plane_misses)==80,"view diag");
 _Static_assert(offsetof(struct view,crop_buf)==104 && offsetof(struct view,crop_hits)==108 &&
                offsetof(struct view,thumb_buf)==112,"view crop");
+_Static_assert(offsetof(struct view,evf_calls)==152u,"view evf_calls");
 _Static_assert(sizeof(struct view)<=320,"view storage");
 
 struct lv_plane {

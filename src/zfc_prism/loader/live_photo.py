@@ -125,7 +125,7 @@ EXPORTS = (
     "lp_merge", "lp_tick", "lp_select", "lp_status", "lp_busy", "lp_icon", "lp_osd", "lp_export",
 )
 FIELDS = (
-    "callback", "probe_path", "cfg_path", "pre_mode_ptr", "cfg",
+    "callback", "probe_path", "cfg_path", "pre_mode_ptr", "log_path", "cfg",
     "magic", "mode", "installed", "step", "result", "hold", "owned", "sessions", "saved", "fps10",
     "gen", "p3_done", "p3_running", "p3_rc",
     "armed", "watch", "photo_id", "other_id", "square", "stopping",
@@ -133,7 +133,7 @@ FIELDS = (
     "returned", "stopped", "error", "batches", "au_count", "au", "src",
     "fed", "real", "stage", "last", "copy_errors", "rate",
     "clip_raw", "clip", "clip_lo", "clip_first", "clip_count", "clip_head",
-    "trace_head", "trace",
+    "trace_head", "trace", "view_ptr", "view_export_fn",
 )
 FLAGS = [
     "-mcpu=cortex-a7", "-mthumb", "-mfloat-abi=soft", "-Os",
@@ -308,7 +308,7 @@ def install(plan, compiled: dict, *, alone: bool = True, pre_mode_ptr: int = 0, 
     # 64-byte header at offset 0: 16 words total.
     plan.put(
         state,
-        struct.pack("<16I", callback | 1, probe_path, cfg_path, pre_mode_ptr, *parts, 0, 0),
+        struct.pack("<16I", callback | 1, probe_path, cfg_path, pre_mode_ptr, *parts, 0, log_path),
     )
 
     boot = stub("boot", f"""
